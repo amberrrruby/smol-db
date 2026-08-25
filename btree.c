@@ -1,0 +1,1433 @@
+#include "btree.h"
+
+// general btree layout
+enum {
+	NODE_TYPE_OFFSET = 0,
+	NODE_TYPE_SIZE = sizeof(uint8_t),
+	PARENT_OFFSET = NODE_TYPE_OFFSET + NODE_TYPE_SIZE,
+	PARENT_SIZE = sizeof(uint32_t),
+	COMMON_HEADER_SIZE = PARENT_OFFSET + PARENT_SIZE,
+
+
+	INTERNAL_NUM_CELLS_OFFSET = COMMON_HEADER_SIZE,
+	INTERNAL_NUM_CELLS_SIZE = sizeof(uint32_t),
+	INTERNAL_HEADER_SIZE =
+		INTERNAL_NUM_CELLS_OFFSET +
+		INTERNAL_NUM_CELLS_SIZE,
+
+
+	INTERNAL_PTR_SIZE = sizeof(uint32_t),
+	INTERNAL_KEY_SIZE = sizeof(uint32_t),
+	INTERNAL_PAIR_SIZE = INTERNAL_PTR_SIZE + INTERNAL_KEY_SIZE,
+
+
+	LEAF_NUM_CELLS_OFFSET = COMMON_HEADER_SIZE,
+	LEAF_NUM_CELLS_SIZE = sizeof(uint32_t),
+	LEAF_NEXT_PAGE_OFFSET =
+		LEAF_NUM_CELLS_OFFSET +
+		LEAF_NUM_CELLS_SIZE,
+	LEAF_NEXT_PAGE_SIZE = sizeof(uint32_t),
+	LEAF_HEADER_SIZE =
+		LEAF_NEXT_PAGE_OFFSET +
+		LEAF_NEXT_PAGE_SIZE
+};
+
+// row data
+enum {
+	LEAF_CELL_ID_SIZE = sizeof(uint32_t),
+	LEAF_CELL_USERNAME_OFFSET = LEAF_CELL_ID_SIZE,
+	LEAF_CELL_USERNAME_SIZE = sizeof(char) * 32,
+	LEAF_CELL_EMAIL_OFFSET =
+		LEAF_CELL_USERNAME_OFFSET +
+		LEAF_CELL_USERNAME_SIZE,
+	LEAF_CELL_EMAIL_SIZE = sizeof(char) * 255,
+
+	LEAF_CELL_SIZE = LEAF_CELL_ID_SIZE + LEAF_CELL_USERNAME_SIZE + LEAF_CELL_EMAIL_SIZE,
+};
+// internal: 8, 32
+// leaf: 8, 32, 32
+// to index the 2nd cell's username, (assuming I'm on the right page, ) I do:
+// leaf header offset + 2 * (leaf cell size) + leaf cell username offset.
+
+
+typedef uint8_t Page;
+
+struct Pager {
+    int fd;
+    uint32_t num_pages;
+    Page* pages[TABLE_MAX_PAGES];
+};
+
+struct BTree {
+	Pager* pager;
+	uint32_t root_page_num;
+};
+
+// typedef enum {
+// 	NODE_INTERNAL = 0,
+// 	NODE_LEAF = 1
+// } NodeType;
+
+// Error message utils
+static void fatal(const char* msg) {
+	fprintf(stderr, "fatal: %s\n", msg);
+	exit(EXIT_FAILURE);
+}
+
+
+// Page header utils
+NodeType page_get_node_type(Page* page) {
+	return (NodeType) page[NODE_TYPE_OFFSET];
+}
+
+void page_set_node_type(Page* page, NodeType type) {
+	page[NODE_TYPE_OFFSET] = (uint8_t) type;
+}
+
+uint32_t page_get_parent_page_num(Page* page) {
+	return *(uint32_t*)(page + PARENT_OFFSET);
+}
+
+void page_set_parent(Page* page, uint32_t parent_page_number) {
+	*(uint32_t*)(page + PARENT_OFFSET) = parent_page_number;
+}
+
+
+uint32_t leaf_page_get_cell_count(Page* page) {
+	return *(uint32_t*)(page + LEAF_NUM_CELLS_OFFSET);
+}
+
+void leaf_page_set_cell_count(Page* page, uint32_t n) {
+	*(uint32_t*) (page + LEAF_NUM_CELLS_OFFSET) = n;
+}
+
+uint32_t leaf_page_get_next_page_num(Page* page) {
+	return *(uint32_t*)(page + LEAF_NEXT_PAGE_OFFSET);
+}
+
+void leaf_page_set_next_page_num(Page* page, uint32_t next_page_num) {
+	*(uint32_t*) (page + LEAF_NEXT_PAGE_OFFSET) = next_page_num;
+}
+
+void* leaf_page_get_cell(Page* page, uint32_t n) {
+	return page
+		+ LEAF_HEADER_SIZE
+		+ n * LEAF_CELL_SIZE;
+}
+
+
+uint32_t internal_page_get_key_count(Page* page) {
+	return *(uint32_t*)(page + INTERNAL_NUM_CELLS_OFFSET);
+}
+
+void internal_page_set_key_count(Page* page, uint32_t n) {
+	*(uint32_t*)(page + INTERNAL_NUM_CELLS_OFFSET) = n;
+}
+
+uint32_t internal_page_get_ptr(Page* page, uint32_t i) {
+	return *(uint32_t*) (page + INTERNAL_HEADER_SIZE + i * INTERNAL_PAIR_SIZE);
+}
+
+void* internal_page_get_ptr_star(Page* page, uint32_t i) {
+	return (void*) (page + INTERNAL_HEADER_SIZE + i * INTERNAL_PAIR_SIZE);
+} // I messed up, these are needed for stage 10+
+
+void internal_page_set_ptr(Page* page, uint32_t i, uint32_t new_ptr) {
+	*(uint32_t*) (page + INTERNAL_HEADER_SIZE + i * INTERNAL_PAIR_SIZE) = new_ptr;
+}
+
+uint32_t internal_page_get_key(Page* page, uint32_t i) {
+	return *(uint32_t*) (page + INTERNAL_HEADER_SIZE + i * INTERNAL_PAIR_SIZE + INTERNAL_PTR_SIZE);
+}
+
+void* internal_page_get_key_star(Page* page, uint32_t i) {
+	return (void*) (page + INTERNAL_HEADER_SIZE + i * INTERNAL_PAIR_SIZE + INTERNAL_PTR_SIZE);
+} // I messed up, these are needed for stage 10+
+
+void internal_page_set_key(Page* page, uint32_t i, uint32_t new_key) {
+	*(uint32_t*) (page + INTERNAL_HEADER_SIZE + i * INTERNAL_PAIR_SIZE + INTERNAL_PTR_SIZE) = new_key;
+}
+
+
+BTree* btree_open(Pager* pgr) {
+	BTree* btr = calloc(1, sizeof(BTree));
+	if (btr == NULL) {
+		fatal("[btree] malloc failed allocating btree");
+	}
+	btr->pager = pgr;
+
+	if (pgr->num_pages == 0) {
+		uint32_t catalog_page_num;
+		pager_alloc_page(pgr, &catalog_page_num);
+		// TODO: catalog page getter-setter wrappers
+		uint32_t* catalog_page = (uint32_t*) pager_get_page(pgr, 0);
+		// root page = 1
+		*(uint32_t*) catalog_page = 1; // num_pages section
+		// num_pages: 0 if we exclude the catalog page (zeroed out by defaulted, so do nothing)
+		// TODO: who else will change catalog_page? num_pages - so pager_alloc_page and maybe the page GC later
+
+		// NOTE: in distributed settings this would be a critical section, since we want catalog to be page 0, root to be page 1, and so no pager_alloc_page calls are allowed in between right?
+
+		uint32_t root_page_num;
+		pager_alloc_page(pgr, &root_page_num);
+		btree_set_root_page_num(btr, root_page_num);
+
+		Page* root = pager_get_page(pgr, root_page_num);
+		page_set_node_type(root, NODE_LEAF);
+		// leaf_page_set_cell_count(root, 0); // done by calloc
+		page_set_parent(root, PAGER_SENTINEL);
+		leaf_page_set_next_page_num(root, PAGER_SENTINEL);
+	} else {
+		Page* catalog_page = pager_get_page(pgr, 0);
+		btree_set_root_page_num(btr, *(uint32_t*) catalog_page); // TODO: wrapper
+	}
+
+	return btr;
+}
+
+uint8_t btree_height(BTree* btr) {
+	Page* traversal = pager_get_page(btr->pager, btr->root_page_num);
+	uint8_t height = 1;
+	while (page_get_node_type(traversal) == NODE_INTERNAL) {
+		traversal = pager_get_page(btr->pager, internal_page_get_ptr(traversal, 0));
+		++height;
+	}
+	return height;
+}
+
+void btree_close(BTree* btr) {
+	// TODO: change if btree owns the pager
+	// pager_close(btr->pager);
+	btr->pager = NULL;
+	free(btr);
+}
+
+
+Pager* btree_get_pager(BTree* btr) {
+	return btr->pager;
+}
+
+uint32_t btree_get_root_page_num(BTree* btr) {
+	return btr->root_page_num;
+}
+
+void btree_set_root_page_num(BTree* btr, uint32_t new_root_page_num) {
+	Page* catalog_page = pager_get_page(btr->pager, 0);
+	*(uint32_t*) catalog_page = new_root_page_num;
+	btr->root_page_num = new_root_page_num;
+}
+
+
+static ssize_t pread_compat(int fd, void* buf, size_t count, off_t offset) {
+    if (lseek(fd, offset, SEEK_SET) == -1) return -1;
+    return read(fd, buf, count);
+}
+
+static ssize_t pwrite_compat(int fd, const void* buf, size_t count, off_t offset) {
+    if (lseek(fd, offset, SEEK_SET) == -1) return -1;
+    return write(fd, buf, count);
+}
+
+
+
+Pager* pager_open(const char* filename) {
+	int fd = open(filename, O_RDWR | O_CREAT, 0644);
+	if (fd == -1) { fatal("[pager] failed to open file"); }
+	off_t size = lseek(fd, 0, SEEK_END);
+
+	Pager* pgr = (Pager*) calloc(1, sizeof(Pager));
+	if (pgr == NULL) { fatal("[pager] malloc failed allocating pager"); }
+	pgr->fd = fd;
+	pgr->num_pages = (uint32_t) size / PAGE_SIZE;
+	return pgr;
+}
+
+Page* pager_get_page(Pager* pgr, uint32_t page_num) {
+	// fprintf(stderr, "get_page %u\n", page_num);
+	if (page_num >= pgr->num_pages) {
+		fprintf(stderr, "tried to fetch a page that doesn't exist: %d, pager has %d pages", page_num, pgr->num_pages);
+		exit(EXIT_FAILURE);
+	} else {
+		if (pgr->pages[page_num] == NULL) { // Cache miss
+			pgr->pages[page_num] = (Page*) malloc(PAGE_SIZE);
+			ssize_t n = pread_compat(
+				pgr->fd,
+				pgr->pages[page_num],
+				PAGE_SIZE,
+				(off_t) page_num * PAGE_SIZE
+			); // return value not needed?
+			if (n == -1) { fatal("[pager] pread_compat failed"); }
+		}
+	}
+
+	return pgr->pages[page_num];
+}
+
+void pager_alloc_page(Pager* pgr, uint32_t* new_page_num) {
+	if (pgr->num_pages == TABLE_MAX_PAGES) {
+		fprintf(stderr, "failed to allocate new page as pager is full\n");
+		exit(EXIT_FAILURE);
+	}
+
+	uint32_t last_page_num = pgr->num_pages;
+	Page* new_page = calloc(1, PAGE_SIZE);
+	if (new_page == NULL) {
+		fatal("[pager] malloc failed allocating page");
+	}
+
+	assert(pgr->pages[last_page_num] == NULL);
+	pgr->pages[last_page_num] = new_page;
+	pgr->num_pages++;
+
+	// change num_pages on catalog page
+	Page* catalog_page = pager_get_page(pgr, 0);
+	// TODO: catalog page getter-setter wrappers
+	*(uint32_t*) (catalog_page + 1) += 1;
+
+	*new_page_num = last_page_num;
+	// return new_page;
+}
+
+void pager_close(Pager* pgr) {
+	for (uint32_t i = 0; i < pgr->num_pages; ++i) {
+		if (pgr->pages[i] == NULL) {
+			continue;
+		}
+		if (pwrite_compat(
+			pgr->fd,
+			pgr->pages[i],
+			PAGE_SIZE,
+			(off_t) i * PAGE_SIZE
+		) == -1) { fatal("[pager] pwrite_compat failed"); }
+		free(pgr->pages[i]);
+		pgr->pages[i] = NULL;
+	}
+	close(pgr->fd);
+	free(pgr);
+}
+
+// Damn it struct padding. Segfaulted my asses out.
+void serialize_row(Row* src, void* dest) {
+    memcpy(dest, &src->id, LEAF_CELL_ID_SIZE);
+    memcpy(dest + LEAF_CELL_USERNAME_OFFSET, src->username, LEAF_CELL_USERNAME_SIZE);
+    memcpy(dest + LEAF_CELL_EMAIL_OFFSET, src->email, LEAF_CELL_EMAIL_SIZE);
+}
+
+void deserialize_row(void* src, Row* dest) {
+    memcpy(&dest->id, src, LEAF_CELL_ID_SIZE);
+    memcpy(dest->username, src + LEAF_CELL_USERNAME_OFFSET, LEAF_CELL_USERNAME_SIZE);
+    memcpy(dest->email, src + LEAF_CELL_EMAIL_OFFSET, LEAF_CELL_EMAIL_SIZE);
+}
+
+void btree_insert(BTree* btr, Row* row) {
+	uint32_t key = *(uint32_t*) row;
+	Page* current_page = pager_get_page(btr->pager, btr->root_page_num);
+	uint32_t current_page_number = btr->root_page_num;
+
+	while (page_get_node_type(current_page) == NODE_INTERNAL) {
+		// Binary search routine - exclusive bounds.
+		uint32_t left = 0;
+		uint32_t right = internal_page_get_key_count(current_page);
+
+		while (left < right) {
+			uint32_t mid = left + ((right - left) >> 1);
+			uint32_t curr = internal_page_get_key(current_page, mid);
+			if (curr < key) { left = mid + 1; }
+			else { right = mid; }
+		}
+		current_page_number = internal_page_get_ptr(current_page, right);
+		current_page = pager_get_page(btr->pager, current_page_number);
+	}
+
+	// Case when cell is full: do leaf split-and-insert
+	// This guarantees that if we do shifting, it'll always be safe and will never run OOB.
+	uint32_t cell_count = leaf_page_get_cell_count(current_page);
+	if (cell_count == PAGE_MAX_CELL_COUNT) {
+		leaf_split_and_insert(btr, current_page, current_page_number, row);
+		return;
+	}
+
+	// Else, case when cell is not full. Normal insert.
+	// We've made it to the leaf page.
+	// Binary search routine - exclusive bounds.
+	uint32_t left = 0;
+	uint32_t right = leaf_page_get_cell_count(current_page);
+
+	while (left < right) {
+		uint32_t mid = left + ((right - left) >> 1);
+		void* cell_ptr = leaf_page_get_cell(current_page, mid);
+		uint32_t curr = *(uint32_t*) cell_ptr;
+		if (curr < key) { left = mid + 1; }
+		else { right = mid; }
+	}
+
+	void* insertion_point_on_page = leaf_page_get_cell(current_page, right);
+	memmove(
+		insertion_point_on_page + LEAF_CELL_SIZE,
+		insertion_point_on_page,
+		LEAF_CELL_SIZE * (cell_count - right)
+	);
+
+	serialize_row(row, insertion_point_on_page);
+
+	leaf_page_set_cell_count(current_page, cell_count + 1);
+}
+
+uint32_t btree_scan(BTree* btr, Row* out, uint32_t max_rows) {
+	Page* current_page = pager_get_page(btr->pager, btr->root_page_num);
+	
+	while (page_get_node_type(current_page) == NODE_INTERNAL) {
+		current_page = pager_get_page(
+			btr->pager,
+			internal_page_get_ptr(current_page, 0)
+		);
+	}
+
+	// uint32_t num_rows_written = leaf_page_get_cell_count(the_only_page);
+	// num_rows_written = max_rows < num_rows_written ? max_rows : num_rows_written; // ugly min()
+	uint32_t num_rows_on_page = leaf_page_get_cell_count(current_page);
+	uint32_t page_row_cursor = 0;
+	uint32_t i = 0;
+
+	while (i < max_rows) {
+		if (page_row_cursor == num_rows_on_page) {
+			if (leaf_page_get_next_page_num(current_page) == PAGER_SENTINEL) { break; }
+			current_page = pager_get_page(
+				btr->pager,
+				leaf_page_get_next_page_num(current_page)
+			);
+			num_rows_on_page = leaf_page_get_cell_count(current_page);
+			page_row_cursor = 0;
+		}
+		deserialize_row(leaf_page_get_cell(current_page, page_row_cursor), &out[i]);
+		++page_row_cursor;
+		++i;
+	}
+	return i;
+}
+
+bool btree_lookup(BTree *bt, uint32_t key, Row *out) {
+	Page* current_page = pager_get_page(bt->pager, bt->root_page_num);
+	while (page_get_node_type(current_page) == NODE_INTERNAL) {
+		// Binary search routine - exclusive bounds.
+		uint32_t left = 0;
+		uint32_t right = internal_page_get_key_count(current_page);
+
+		while (left < right) {
+			uint32_t mid = left + ((right - left) >> 1);
+			uint32_t curr = internal_page_get_key(current_page, mid);
+			if (curr < key) { left = mid + 1; }
+			else { right = mid; }
+		}
+		current_page = pager_get_page(
+			bt->pager,
+			internal_page_get_ptr(current_page, right)
+		);
+	}
+	
+	// We've made it to the leaf page.
+	// Binary search routine - exclusive bounds.
+	uint32_t left = 0;
+	uint32_t right = leaf_page_get_cell_count(current_page);
+
+	while (left < right) {
+		uint32_t mid = left + ((right - left) >> 1);
+		void* cell_ptr = leaf_page_get_cell(current_page, mid);
+		uint32_t curr = *(uint32_t*) cell_ptr;
+		if (curr == key) {
+			deserialize_row(cell_ptr, out);
+			return true;
+		}
+		else if (curr < key) { left = mid + 1; }
+		else { right = mid; }
+	}
+	return false;
+}
+
+void internal_split_and_insert(BTree* btr, Page* page, uint32_t page_number, uint32_t insert_key, uint32_t insert_ptr) {
+	Pager* pgr = btr->pager;
+
+	// Allocate left, right internal pages
+	uint32_t left_page_num;
+	uint32_t right_page_num;
+	pager_alloc_page(pgr, &left_page_num);
+	pager_alloc_page(pgr, &right_page_num);
+	Page* left_page = pager_get_page(pgr, left_page_num);
+	Page* right_page = pager_get_page(pgr, right_page_num);
+
+	// Copy into tmp array so all key and ptrs + to-insert pair is in sorted order in that array
+	uint32_t internal_key_count = internal_page_get_key_count(page);
+	uint32_t full_internal_key_ptr_count = 1 + (internal_key_count * 2);
+	uint32_t attempted_total_key_ptr_count = full_internal_key_ptr_count + 2;
+	uint32_t tmp[attempted_total_key_ptr_count];
+	uint32_t tmp_idx = 0;
+	uint32_t mid = attempted_total_key_ptr_count / 2;
+
+	// fprintf(stderr, "internal_split: key_count=%u atk=%u mid=%u\n",
+	// 	internal_key_count, attempted_total_key_ptr_count, mid);
+
+	while (tmp_idx < full_internal_key_ptr_count) {
+		// Since keys and ptrs are conveniently the same size, we'll just copy them over as if they're the same.
+		uint32_t key_or_ptr = (tmp_idx & 1)
+			? internal_page_get_key(page, tmp_idx / 2)
+			: internal_page_get_ptr(page, tmp_idx / 2);
+		if ((tmp_idx & 1) && key_or_ptr >= insert_key) {
+			break;
+		}
+		// copy over the key or ptr
+		tmp[tmp_idx] = key_or_ptr;
+		++tmp_idx;
+	}
+
+	tmp[tmp_idx] = insert_key;
+	++tmp_idx;
+	tmp[tmp_idx] = insert_ptr;
+	++tmp_idx;
+
+	while (tmp_idx < attempted_total_key_ptr_count) {
+		uint32_t key_or_ptr = (tmp_idx & 1)
+			? internal_page_get_key(page, (tmp_idx / 2) - 1)
+			: internal_page_get_ptr(page, (tmp_idx / 2) - 1);
+		// copy over the key or ptr
+		tmp[tmp_idx] = key_or_ptr;
+		++tmp_idx;
+	}
+
+	// Distribution (pairs): 0..=mid go left; mid+1..=end go right
+	// mid / 2 because tmp contains "key or ptr"
+	// mid is the index to the median key
+	uint32_t attempted_total_key_count = (attempted_total_key_ptr_count - 1) / 2;
+	for (uint32_t i = 0; i < mid / 2; ++i) {
+		internal_page_set_ptr(left_page, i, tmp[i * 2]);
+		internal_page_set_key(left_page, i, tmp[1 + (i * 2)]);
+	}
+	// mid: only take ptr...
+	internal_page_set_ptr(left_page, mid / 2, tmp[mid - 1]);
+	// ... and promote the median key
+	// (promoted ptr: ptr to right page)
+	uint32_t key_to_promote = tmp[mid];
+	for (uint32_t i = (mid / 2) + 1; i < attempted_total_key_count; ++i) {
+		internal_page_set_ptr(right_page, i - ((mid / 2) + 1), tmp[i * 2]);
+		internal_page_set_key(right_page, i - ((mid / 2) + 1), tmp[1 + (i * 2)]);
+	}
+	// last ptr:
+	internal_page_set_ptr(right_page, attempted_total_key_count / 2, tmp[attempted_total_key_count * 2]);
+	
+	// Housekeeping for the parent page
+	uint32_t parent_ptr_of_splitted_page = page_get_parent_page_num(page);
+	Page* parent_page; // "unsafe"-ly scoped here, but both branches define these two so it's fine. Needed for housekeeping for the two children internal pages
+	if (parent_ptr_of_splitted_page == PAGER_SENTINEL) {
+		// Reuse `page` as the new parent node
+		// - set node type
+		page_set_node_type(page, NODE_INTERNAL);
+		// - set parent
+		page_set_parent(page, PAGER_SENTINEL);
+		// - set internal key count
+		internal_page_set_key_count(page, 1);
+		// - insert the left page ptr
+		internal_page_set_ptr(page, 0, left_page_num);
+		// - insert the key to promote
+		internal_page_set_key(page, 0, key_to_promote);
+		// - insert the right page ptr
+		internal_page_set_ptr(page, 1, right_page_num);
+		parent_ptr_of_splitted_page = page_number;
+		parent_page = page;
+	} else {
+		parent_page = pager_get_page(pgr, parent_ptr_of_splitted_page);
+		if (internal_page_get_key_count(parent_page) == PAGE_MAX_KEY_COUNT) {
+			internal_split_and_insert(btr, parent_page, parent_ptr_of_splitted_page, key_to_promote, right_page_num);
+		} else {
+			// void* ptr_slot = The ptr slot to the old page on its parent
+			uint32_t parent_page_key_count = internal_page_get_key_count(parent_page);
+
+			// Binary search for the page's ptr slot on its parent page. Exclusive bounds.
+			uint32_t left = 0;
+			uint32_t right = parent_page_key_count;
+			while (left < right) {
+				uint32_t mid = left + ((right - left) >> 1);
+				uint32_t curr_key = internal_page_get_key(parent_page, mid);
+				if (curr_key < key_to_promote) { left = mid + 1; }
+				else { right = mid; }
+			}
+
+			// Copied from `internal_page_get_ptr` definition since void* needed instead of uint32_t
+			void* ptr_slot = parent_page + INTERNAL_HEADER_SIZE + left * INTERNAL_PAIR_SIZE;
+
+			ptr_slot += INTERNAL_PTR_SIZE; // so it points at the original key slot
+			
+			// if ptr_slot is not the last ptr of the page
+			if (left != parent_page_key_count) {
+				// memmove, to right: INTERNAL_PAIR_SIZE bytes,
+				// the window from ptr_slot to last existing ptr slot
+				memmove(
+					ptr_slot + INTERNAL_PAIR_SIZE,
+					ptr_slot,
+					(parent_page_key_count - left) * INTERNAL_PAIR_SIZE
+				);
+			}
+			// the original ptr slot = left_page_num
+			internal_page_set_ptr(parent_page, left, left_page_num);
+			// the new ptr slot = right_page_num
+			internal_page_set_ptr(parent_page, left + 1, right_page_num);
+			// the new key slot = key_to_promote
+			internal_page_set_key(parent_page, left, key_to_promote);
+			// - set internal num keys (internal cell header)
+			internal_page_set_key_count(parent_page, parent_page_key_count + 1);
+		}
+	}
+
+	// Housekeeping for the new pages
+	// - set node type
+	page_set_node_type(left_page, NODE_INTERNAL);
+	page_set_node_type(right_page, NODE_INTERNAL);
+	// - set parent
+	page_set_parent(left_page, parent_ptr_of_splitted_page);
+	page_set_parent(right_page, parent_ptr_of_splitted_page);
+	// - set key count
+	// ex. max = 4 keys, page can't fit 5. split 2, 2, promote 1.
+	// ex. max = 5 keys, page can't fit 6. split 3, 2, promote 1.
+	// we have `attempted_total_key_ptr_count` = 1 + 2 * "attempted total key count"
+	internal_page_set_key_count(left_page, attempted_total_key_count / 2);
+	internal_page_set_key_count(right_page, (attempted_total_key_count - 1) / 2);
+
+	// Housekeeping for the children of the SPLITTED internal page - change their parent ptrs
+	// Upper bound copied from a few lines above. Inclusive upper bound because #ptrs = #keys + 1.
+	for (uint32_t i = 0; i <= attempted_total_key_count / 2; ++i) {
+		Page* child_page = pager_get_page(
+			pgr,
+			internal_page_get_ptr(left_page, i)
+		);
+		page_set_parent(child_page, left_page_num);
+	}
+
+	for (uint32_t i = 0; i <= (attempted_total_key_count - 1) / 2; ++i) {
+		Page* child_page = pager_get_page(
+			pgr,
+			internal_page_get_ptr(right_page, i)
+		);
+		page_set_parent(child_page, right_page_num);
+	}
+}
+
+/*
+ * 4+1 keys (5+1 ptrs)
+ * [ ... | ptr0 | key0 | ptr1 | key1 | ptr2 | key2 | ptr3 | key3 | ptr4 ] + key4 + ptr5
+ *
+ * splits into:
+ *
+ * left:  [ ... | ptr0 | key0 | ptr1 | key1 | ptr2 | UNUSED ]
+ * carry up: key2, ptr_RIGHT
+ * right: [ ... | ptr3 | key3 | ptr4 | key4 | ptr5 | UNUSED ]
+ *
+ *
+ * 5+1 keys (6+1 ptrs)
+ * [ ... | ptr0 | key0 | ptr1 | key1 | ptr2 | key2 | ptr3 | key3 | ptr4 | key4 | ptr5 ] + key5 + ptr6
+ *
+ * splits into:
+ *
+ * left:  [ ... | ptr0 | key0 | ptr1 | key1 | ptr2 | key2 | ptr3 | UNUSED ]
+ * carry up: key3, ptr_RIGHT
+ * right: [ ... | ptr4 | key4 | ptr5 | key5 | ptr6 | UNUSED ]
+ *
+ **/
+
+void leaf_split_and_insert(BTree* btr, Page* page, uint32_t page_number, Row* row) {
+	Pager* pgr = btr->pager;
+
+	// Allocate left, right leaves
+	uint32_t left_leaf_page_num;
+	uint32_t right_leaf_page_num;
+	pager_alloc_page(pgr, &left_leaf_page_num);
+	pager_alloc_page(pgr, &right_leaf_page_num);
+	Page* left_leaf_page = pager_get_page(pgr, left_leaf_page_num);
+	Page* right_leaf_page = pager_get_page(pgr, right_leaf_page_num);
+
+	// Copy into tmp array so all cells of leaf + to-insert row is in sorted order in that array
+	uint32_t attempted_total_cell_count = PAGE_MAX_CELL_COUNT + 1;
+	Row tmp[attempted_total_cell_count];
+	uint32_t tmp_idx = 0;
+	uint32_t mid = attempted_total_cell_count / 2;
+
+	while (tmp_idx < PAGE_MAX_CELL_COUNT) {
+		void* cell_i = leaf_page_get_cell(page, tmp_idx);
+		if (*(uint32_t*) cell_i >= row->id) {
+			break;
+		}
+		deserialize_row(cell_i, &tmp[tmp_idx]);
+		++tmp_idx;
+	}
+	
+	deserialize_row((void*) row, &tmp[tmp_idx]);
+	++tmp_idx;
+
+	while (tmp_idx < attempted_total_cell_count) {
+		void* cell_i = leaf_page_get_cell(page, tmp_idx - 1);
+		deserialize_row(cell_i, &tmp[tmp_idx]);
+		++tmp_idx;
+	}
+
+	// Distribution: 0..=mid go left; mid+1..=end go right
+	for (uint32_t i = 0; i <= mid; ++i) {
+		void* dest_cell = leaf_page_get_cell(left_leaf_page, i);
+		serialize_row(&tmp[i], dest_cell);
+	}
+
+	for (uint32_t i = mid + 1; i < PAGE_MAX_CELL_COUNT + 1; ++i) {
+		void* dest_cell = leaf_page_get_cell(right_leaf_page, i - (mid + 1));
+		serialize_row(&tmp[i], dest_cell);
+	}
+
+	// Capture old "next leaf" pointer
+	uint32_t old_page_next_page_num = leaf_page_get_next_page_num(page);
+	uint32_t parent_page_num = page_get_parent_page_num(page);
+
+	// - set parents
+	// Set here now so internal_split_and_insert will fix it for us
+	if (parent_page_num == PAGER_SENTINEL) {
+		page_set_parent(left_leaf_page, page_number);
+		page_set_parent(right_leaf_page, page_number);
+	} else {
+		page_set_parent(left_leaf_page, parent_page_num);
+		page_set_parent(right_leaf_page, parent_page_num);
+	}
+
+	if (parent_page_num == PAGER_SENTINEL) {
+		// Overwrite current page as an internal node:
+		// set its key count, promoted key, two child pointers
+
+		// Headers:
+		// - change node type (common header)
+		page_set_node_type(page, NODE_INTERNAL);
+		// - cell parent remains the same
+		// - set internal num keys (internal cell header)
+		internal_page_set_key_count(page, 1);
+		// - set ptr_0 to left page's page number
+		internal_page_set_ptr(page, 0, left_leaf_page_num);
+		// - set key_0 to the mid element's id
+		internal_page_set_key(page, 0, tmp[mid].id);
+		// - set ptr_1 to right page's page number
+		internal_page_set_ptr(page, 1, right_leaf_page_num);
+	} else {
+		Page* parent_page = pager_get_page(pgr, parent_page_num);
+
+		// void* ptr_slot = The ptr slot to the old page on its parent
+		uint32_t parent_page_key_count = internal_page_get_key_count(parent_page);
+		// Binary search for the page's ptr slot on its parent page. Exclusive bounds.
+		uint32_t left = 0;
+		uint32_t right = parent_page_key_count;
+		while (left < right) {
+			uint32_t mid2 = left + ((right - left) >> 1);
+			uint32_t curr_key = internal_page_get_key(parent_page, mid2);
+			if (curr_key < tmp[mid].id) { left = mid2 + 1; }
+			else { right = mid2; }
+		}
+		// If it's the very last ptr? `right` would still point to the last KEY, and since we always minus one to take the left side PTR, we need to check???
+
+		// the original ptr slot = left_leaf_page_num
+		// ptr[left] being dealt with first, since it's just "replacing the old slot"
+		// (The two remaining is dealt with below)
+		internal_page_set_ptr(parent_page, left, left_leaf_page_num);
+
+		// fixing pointers: find who points to the original "being-split" page, fix its next-page-ptr.
+		Page* previous_page = pager_get_page(pgr, btr->root_page_num);
+		while (page_get_node_type(previous_page) == NODE_INTERNAL) {
+			previous_page = pager_get_page(pgr, internal_page_get_ptr(previous_page, 0));
+		} // go to the very left leaf page (go DOWN the tree)
+		while (leaf_page_get_next_page_num(previous_page) != page_number) {
+			previous_page = pager_get_page(pgr, leaf_page_get_next_page_num(previous_page));
+		} // go to THE spot (go RIGHT across the linked list)
+		leaf_page_set_next_page_num(previous_page, left_leaf_page_num);
+
+		if (parent_page_key_count == PAGE_MAX_KEY_COUNT) {
+			internal_split_and_insert(btr, parent_page, parent_page_num, tmp[mid].id, right_leaf_page_num);
+		} else {
+			// Copied from `internal_page_get_ptr` definition since void* needed instead of uint32_t
+			void* ptr_slot = parent_page + INTERNAL_HEADER_SIZE + left * INTERNAL_PAIR_SIZE;
+
+			// [ ... | ptr_a | key_a | ptr_b | key_b | ... ]
+			// into
+			// [ ... | ptr_a | NEWKEYSLOT | NEWPTRSLOT | key_a | ptr_b | key_b | ... ]
+			//
+			// so point here:
+			// [ ... | ptr_a | key_a | ptr_b | key_b | ... ]
+			//                 ^   ---shift right--->
+			//
+			// [ ... | ptr_a | UNUSED ]
+			//                 ^   (no shifting needed)
+			// into
+			// [ ... | ptr_a | NEWKEYSLOT | NEWPTRSLOT | UNUSED ]
+			
+			ptr_slot += INTERNAL_PTR_SIZE; // so it points at the original key slot
+			
+			// if ptr_slot is not the last ptr of the page
+			if (left != parent_page_key_count) {
+				// memmove, to right: INTERNAL_PAIR_SIZE bytes,
+				// the window from ptr_slot to last existing ptr slot
+				memmove(
+					ptr_slot + INTERNAL_PAIR_SIZE,
+					ptr_slot,
+					(parent_page_key_count - left) * INTERNAL_PAIR_SIZE
+				);
+			}
+			// the new ptr slot = right_leaf_page_num
+			internal_page_set_ptr(parent_page, left + 1, right_leaf_page_num);
+			// the new key slot = tmp[mid].id
+			internal_page_set_key(parent_page, left, tmp[mid].id);
+			// - set internal num keys (internal cell header)
+			internal_page_set_key_count(parent_page, parent_page_key_count + 1);
+		}
+	}
+
+	// Leaves:
+	// - set node type
+	page_set_node_type(left_leaf_page, NODE_LEAF);
+	page_set_node_type(right_leaf_page, NODE_LEAF);
+	// - set cell count
+	// ex. max = 5, page can't fit 6. split 3, 3.
+	// ex. max = 4, page can't fit 5. split 3, 2.
+	leaf_page_set_cell_count(left_leaf_page, (attempted_total_cell_count + 1) / 2);
+	leaf_page_set_cell_count(right_leaf_page, attempted_total_cell_count / 2);
+	// - set pointers
+	leaf_page_set_next_page_num(left_leaf_page, right_leaf_page_num);
+	leaf_page_set_next_page_num(right_leaf_page, old_page_next_page_num);
+}
+
+
+void internal_page_underflow_check(
+	BTree* bt,
+	Page* current_page,
+	uint32_t current_page_ptr,
+	uint32_t current_page_ptr_idx
+) {
+	fprintf(stderr, "\ncurrent_page_ptr: %u; current_page_ptr_idx: %u; internal_page_get_key_count(current_page): %u\n", current_page_ptr, current_page_ptr_idx, internal_page_get_key_count(current_page));
+	assert(page_get_node_type(current_page) == NODE_INTERNAL);
+	if (page_get_parent_page_num(current_page) == PAGER_SENTINEL
+		|| internal_page_get_key_count(current_page) >= (PAGE_MAX_KEY_COUNT + 1) / 2) {
+		return;
+	}
+	Page* parent_page = pager_get_page(bt->pager, page_get_parent_page_num(current_page));
+	uint32_t parent_page_key_count = internal_page_get_key_count(parent_page);
+
+	uint32_t right_page_ptr_idx = current_page_ptr_idx + 1;
+	uint32_t right_page_ptr = current_page_ptr_idx < parent_page_key_count
+		? internal_page_get_ptr(parent_page, right_page_ptr_idx)
+		: 0;
+	Page* right_page = current_page_ptr_idx < parent_page_key_count // (parent_page_key_count + 1) - 1
+		? pager_get_page(bt->pager, right_page_ptr)
+		: (Page*) 0; // if condition fails, this won't be accessed
+
+	uint32_t left_page_ptr_idx = current_page_ptr_idx - 1;
+	uint32_t left_page_ptr = current_page_ptr_idx > 0
+		? internal_page_get_ptr(parent_page, left_page_ptr_idx)
+		: 0;
+	Page* left_page = current_page_ptr_idx > 0
+		? pager_get_page(bt->pager, left_page_ptr)
+		: (Page*) 0; // if condition fails, this won't be accessed
+	
+	if (current_page_ptr_idx < parent_page_key_count && internal_page_get_key_count(right_page) > (PAGE_MAX_KEY_COUNT + 1) / 2) {
+		uint32_t sep_key = internal_page_get_key(parent_page, current_page_ptr_idx);
+		uint32_t right_page_first_ptr = internal_page_get_ptr(right_page, 0);
+		uint32_t right_page_first_key = internal_page_get_key(right_page, 0);
+		uint32_t current_page_key_count = internal_page_get_key_count(current_page);
+		internal_page_set_key_count(current_page, current_page_key_count + 1);
+		internal_page_set_key(current_page, current_page_key_count, sep_key);
+		internal_page_set_ptr(current_page, current_page_key_count + 1, right_page_first_ptr);
+		internal_page_set_key(parent_page, current_page_ptr_idx, right_page_first_key);
+		void* right_page_first_ptr_star = internal_page_get_ptr_star(right_page, 0);
+		void* right_page_rest_ptr_star = internal_page_get_ptr_star(right_page, 1);
+		uint32_t right_page_new_key_count = internal_page_get_key_count(right_page) - 1;
+		memmove(
+			right_page_first_ptr_star,
+			right_page_rest_ptr_star,
+			INTERNAL_PAIR_SIZE * right_page_new_key_count + INTERNAL_PTR_SIZE
+		);
+		internal_page_set_key_count(right_page, right_page_new_key_count);
+		page_set_parent(pager_get_page(bt->pager, right_page_first_ptr), current_page_ptr);
+
+	} else if (current_page_ptr_idx > 0 && internal_page_get_key_count(left_page) > (PAGE_MAX_KEY_COUNT + 1) / 2) {
+		uint32_t sep_key = internal_page_get_key(parent_page, current_page_ptr_idx - 1);
+		void* current_page_first_ptr_star = internal_page_get_ptr_star(current_page, 0);
+		void* current_page_second_ptr_star = internal_page_get_ptr_star(current_page, 1);
+		uint32_t current_page_key_count = internal_page_get_key_count(current_page);
+		memmove(
+			current_page_second_ptr_star,
+			current_page_first_ptr_star,
+			INTERNAL_PAIR_SIZE * current_page_key_count + INTERNAL_PTR_SIZE
+		);
+		internal_page_set_key_count(current_page, current_page_key_count + 1);
+		uint32_t left_page_key_count = internal_page_get_key_count(left_page);
+		uint32_t left_page_last_ptr = internal_page_get_ptr(left_page, left_page_key_count);
+		uint32_t left_page_last_key = internal_page_get_key(left_page, left_page_key_count - 1);
+		internal_page_set_key_count(left_page, left_page_key_count - 1);
+		internal_page_set_ptr(current_page, 0, left_page_last_ptr);
+		internal_page_set_key(current_page, 0, sep_key);
+		internal_page_set_key(parent_page, current_page_ptr_idx - 1, left_page_last_key);
+		page_set_parent(
+			pager_get_page(bt->pager, left_page_last_ptr),
+			current_page_ptr
+		);
+
+	} else {
+		if (current_page_ptr_idx < parent_page_key_count) {
+			uint32_t sep_key = internal_page_get_key(parent_page, current_page_ptr_idx);
+			uint32_t current_page_key_count = internal_page_get_key_count(current_page);
+			uint32_t right_page_key_count = internal_page_get_key_count(right_page);
+			internal_page_set_key_count(current_page, 1 + current_page_key_count + right_page_key_count);
+			void* right_page_contents = internal_page_get_ptr_star(right_page, 0);
+			for (uint32_t j = 0; j <= right_page_key_count; j++) {
+				page_set_parent(
+					pager_get_page(
+						bt->pager,
+						internal_page_get_ptr(right_page, j)
+					),
+					current_page_ptr
+				);
+			}
+			internal_page_set_key(current_page, current_page_key_count, sep_key);
+			void* current_page_after_sep_key_star = internal_page_get_ptr_star(current_page, current_page_key_count + 1);
+			memcpy(
+				current_page_after_sep_key_star,
+				right_page_contents,
+				right_page_key_count * INTERNAL_PAIR_SIZE + INTERNAL_PTR_SIZE
+			);
+
+			uint32_t parent_page_key_count = internal_page_get_key_count(parent_page);
+			if (current_page_ptr_idx < parent_page_key_count) {
+				void* parent_page_src = internal_page_get_key_star(parent_page, current_page_ptr_idx + 1);
+				void* parent_page_dest = internal_page_get_key_star(parent_page, current_page_ptr_idx);
+				memmove(
+					parent_page_dest,
+					parent_page_src,
+					INTERNAL_PAIR_SIZE * (parent_page_key_count - current_page_ptr_idx - 1)
+				);
+			}
+			internal_page_set_key_count(parent_page, parent_page_key_count - 1);
+
+		} else if (current_page_ptr_idx > 0) {
+			uint32_t sep_key = internal_page_get_key(parent_page, current_page_ptr_idx - 1);
+			uint32_t current_page_key_count = internal_page_get_key_count(current_page);
+			void* current_page_first_ptr_star = internal_page_get_ptr_star(current_page, 0);
+			uint32_t left_page_key_count = internal_page_get_key_count(left_page);
+			size_t size_to_shift = INTERNAL_PAIR_SIZE * current_page_key_count + INTERNAL_PTR_SIZE;
+			size_t offset_to_shift = INTERNAL_PAIR_SIZE * (left_page_key_count + 1);
+			memmove(
+				current_page_first_ptr_star + offset_to_shift,
+				current_page_first_ptr_star,
+				size_to_shift
+			);
+			for (uint32_t j = 0; j <= left_page_key_count; j++) {
+				page_set_parent(
+					pager_get_page(
+						bt->pager,
+						internal_page_get_ptr(left_page, j)
+					),
+					current_page_ptr
+				);
+			}
+			void* left_page_first_ptr_star = internal_page_get_ptr_star(left_page, 0);
+			memcpy(
+				current_page_first_ptr_star,
+				left_page_first_ptr_star,
+				INTERNAL_PAIR_SIZE * left_page_key_count + INTERNAL_PTR_SIZE
+			);
+			internal_page_set_key_count(current_page, 1 + current_page_key_count + left_page_key_count);
+			internal_page_set_key(current_page, left_page_key_count, sep_key);
+			void* parent_page_src = internal_page_get_ptr_star(parent_page, current_page_ptr_idx);
+			void* parent_page_dest = internal_page_get_ptr_star(parent_page, current_page_ptr_idx - 1);
+			uint32_t parent_page_key_count = internal_page_get_key_count(parent_page);
+			fprintf(stderr, "\nhmm ok\n");
+			memmove(
+				parent_page_dest,
+				parent_page_src,
+				(parent_page_key_count - current_page_ptr_idx + 1) * INTERNAL_PTR_SIZE + (parent_page_key_count - current_page_ptr_idx) * INTERNAL_KEY_SIZE
+			);
+			fprintf(stderr, "\nthis didn't print\n");
+			internal_page_set_key_count(parent_page, parent_page_key_count - 1);
+
+		} else {
+			assert(false); // shouldn't happen
+		}
+		// Binary search exclusive right bound
+		uint32_t grandparent_ptr = page_get_parent_page_num(parent_page);
+		// root collapse for 0-key parents
+		if (grandparent_ptr == PAGER_SENTINEL) {
+			if (internal_page_get_key_count(parent_page) == 0) {
+				bt->root_page_num = current_page_ptr;
+				page_set_parent(current_page, PAGER_SENTINEL);
+			}
+			return;
+		}
+		Page* grandparent_page = pager_get_page(bt->pager, grandparent_ptr);
+		uint32_t target = internal_page_get_key(parent_page, internal_page_get_key_count(parent_page) - 1);
+		uint32_t n = internal_page_get_key_count(grandparent_page);
+		uint32_t l = 0, r = n;
+		while (l < r) {
+			uint32_t m = l + (r - l) / 2;
+			uint32_t bs_key = internal_page_get_key(grandparent_page, m);
+			if (bs_key <= target) { l = m + 1; }
+			else { r = m; }
+		}
+		internal_page_underflow_check(
+			bt,
+			parent_page,
+			internal_page_get_ptr(grandparent_page, l),
+			l
+		);
+	}
+}
+
+bool btree_delete(BTree* bt, uint32_t key) {
+	// Copied and modified from btree_lookup
+	Page* current_page = pager_get_page(bt->pager, bt->root_page_num);
+	uint32_t current_page_number = bt->root_page_num;
+	uint32_t current_page_ptr_idx;
+	Page* parent_page;
+	while (page_get_node_type(current_page) == NODE_INTERNAL) {
+		// Binary search routine - exclusive bounds.
+		uint32_t left = 0;
+		uint32_t right = internal_page_get_key_count(current_page);
+
+		while (left < right) {
+			uint32_t mid = left + ((right - left) >> 1);
+			uint32_t curr = internal_page_get_key(current_page, mid);
+			if (curr < key) { left = mid + 1; }
+			else { right = mid; }
+		}
+		parent_page = current_page;
+		current_page_number = internal_page_get_ptr(current_page, right);
+		current_page_ptr_idx = right;
+		current_page = pager_get_page(
+			bt->pager,
+			current_page_number
+		);
+	}
+	
+	// We've made it to the leaf page.
+	// Binary search routine - exclusive bounds.
+	uint32_t left = 0;
+	uint32_t page_cell_count = leaf_page_get_cell_count(current_page);
+	uint32_t right = page_cell_count;
+	void* cell_ptr;
+	uint32_t mid; // moved out for scope, usage below
+	bool ok = 0;
+	// NOTE: Stage 8 assertion - leaf deletions are pure. Fixed in Stage 9.
+	// assert page_cell_count > ceil(PMCC / 2).
+	// assert(page_cell_count > (PAGE_MAX_CELL_COUNT + 1) / 2);
+
+	while (left < right) {
+		mid = left + ((right - left) >> 1);
+		cell_ptr = leaf_page_get_cell(current_page, mid);
+		uint32_t curr = *(uint32_t*) cell_ptr;
+		if (curr == key) {
+			ok = 1;
+			// cell_ptr now points to the cell to delete.
+			break;
+		}
+		else if (curr < key) { left = mid + 1; }
+		else { right = mid; }
+	}
+	if (!ok) { return false; }
+	// cell_ptr now points to the cell to delete.
+	memmove(
+		cell_ptr,
+		leaf_page_get_cell(current_page, mid + 1),
+		(page_cell_count - mid - 1) * LEAF_CELL_SIZE
+	);
+
+	// Housekeeping
+	leaf_page_set_cell_count(current_page, page_cell_count - 1);
+	if (page_get_parent_page_num(current_page) == PAGER_SENTINEL) {
+		return true; // tree just has one leaf
+	}
+
+	// Update parent cell separator key if what's deleted is the "largest" row, and also that it's not the rightmost page
+	if (mid == page_cell_count - 1
+		&& current_page_ptr_idx < internal_page_get_key_count(parent_page)) {
+		uint32_t new_key = *(uint32_t*) leaf_page_get_cell(current_page, mid - 1);
+		internal_page_set_key(
+			parent_page,
+			current_page_ptr_idx,
+			new_key
+		);
+	}
+	
+	// If underflowed:
+	uint32_t minimum_leaf_page_cell_count = (PAGE_MAX_CELL_COUNT + 1) / 2; // ceil(PMCC / 2)
+	if (page_cell_count - 1 < minimum_leaf_page_cell_count) {
+		// if I can borrow from right:
+		if (current_page_ptr_idx < internal_page_get_key_count(parent_page)
+			&& leaf_page_get_cell_count(pager_get_page(bt->pager, internal_page_get_ptr(parent_page, current_page_ptr_idx + 1)))
+				> minimum_leaf_page_cell_count
+		) {
+			// (borrow from right)
+			// right_page = current_page's next page
+			Page* right_page = pager_get_page(
+				bt->pager,
+				internal_page_get_ptr(parent_page, current_page_ptr_idx + 1)
+			);
+			// borrowed_row = right_page's first row
+			Row* borrowed_row = (Row*) leaf_page_get_cell(
+				right_page,
+				0
+			);
+			uint32_t borrowed_row_key = *(uint32_t*) borrowed_row;
+			// copy borrowed_row to current_page's last row
+			// "there are 3 cells" -> go and point to cells[3] as if "it's there" because we're inserting there
+			void* current_page_overlast_cell_pos = leaf_page_get_cell(current_page, page_cell_count - 1);
+			memcpy(
+				current_page_overlast_cell_pos,
+				borrowed_row,
+				LEAF_CELL_SIZE
+			);
+			// current_page.num cells += 1
+			leaf_page_set_cell_count(current_page, page_cell_count);
+			// shift right_page's second to last row to the left by a cell-size
+			uint32_t right_page_cell_count = leaf_page_get_cell_count(right_page);
+			memmove(
+				leaf_page_get_cell(right_page, 0),
+				leaf_page_get_cell(right_page, 1),
+				LEAF_CELL_SIZE * (right_page_cell_count - 1)
+			);
+			// right_page.num cells -= 1
+			leaf_page_set_cell_count(right_page, right_page_cell_count - 1);
+			// the i-th ptr on the parent page points to current_page
+			// parent_page.key[i] = borrowed_row.key
+			internal_page_set_key(
+				parent_page,
+				current_page_ptr_idx,
+				borrowed_row_key
+			);
+		// else if I can borrow from left:
+		} else if (current_page_ptr_idx > 0
+			&& leaf_page_get_cell_count(pager_get_page(bt->pager, internal_page_get_ptr(parent_page, current_page_ptr_idx - 1)))
+				> minimum_leaf_page_cell_count
+		) {
+			// (borrow from left)
+			// left_page = current_page's previous page
+			Page* left_page = pager_get_page(
+				bt->pager,
+				internal_page_get_ptr(parent_page, current_page_ptr_idx - 1)
+			);
+
+			// Stage 9: Assert left has enough for borrowing. Fixed at stage 10
+			assert(leaf_page_get_cell_count(left_page) > (PAGE_MAX_CELL_COUNT + 1) / 2);
+
+			// borrowed_row = left_page's last row
+			Row* borrowed_row = (Row*) leaf_page_get_cell(
+				left_page,
+				leaf_page_get_cell_count(left_page) - 1
+			);
+			// second_last_row = left_page's second last row
+			Row* second_last_row = (Row*) leaf_page_get_cell(
+				left_page,
+				leaf_page_get_cell_count(left_page) - 2
+			);
+			// shift current_page's all rows to the right by a cell-size
+			void* current_page_first_cell_pos = leaf_page_get_cell(current_page, 0);
+			memmove(
+				leaf_page_get_cell(current_page, 1),
+				current_page_first_cell_pos,
+				LEAF_CELL_SIZE * (page_cell_count - 1)
+			);
+			// copy borrowed_row to current_page's "first" row
+			memcpy(
+				current_page_first_cell_pos,
+				borrowed_row,
+				LEAF_CELL_SIZE
+			);
+			// current_page.num cells += 1
+			leaf_page_set_cell_count(current_page, page_cell_count);
+			// left_page.num cells -= 1
+			leaf_page_set_cell_count(
+				left_page,
+				leaf_page_get_cell_count(left_page) - 1
+			);
+			// the i-th ptr on the parent page points to current_page (so i-1 -th ptr points to left_page)
+			// parent_page.key[i-1] = second_last_row.key
+			internal_page_set_key(parent_page, current_page_ptr_idx - 1, second_last_row->id);
+		// all branches below: both neighbours have exactly min cells, or doesn't exist
+		// else if I can merge with right:
+		} else if (current_page_ptr_idx < internal_page_get_key_count(parent_page)) {
+			// (merge with right)
+			uint32_t right_page_page_number = internal_page_get_ptr(parent_page, current_page_ptr_idx + 1);
+			Page* right_page = pager_get_page(bt->pager, right_page_page_number);
+			// (uint32_t current_page_cell_count = right_page.get_cell_count()). This is equal to page_cell_count - 1
+			// void* insertion_point = current_page.get_cell(cp_last_cell's idx + 1) -> idx at current_page_cell_count.
+			void* insertion_point = leaf_page_get_cell(current_page, page_cell_count - 1);
+			// (uint32_t right_page_cell_count = right_page.get_cell_count())
+			uint32_t right_page_cell_count = leaf_page_get_cell_count(right_page);
+			// memmove(insertion_point, right_page.get_cell(0), LEAF_CELL_SIZE * RPCC)
+			memmove(
+				insertion_point,
+				leaf_page_get_cell(right_page, 0),
+				LEAF_CELL_SIZE * right_page_cell_count
+			);
+			// current_page.set_cell_count = CPCC + RPCC
+			leaf_page_set_cell_count(current_page, page_cell_count - 1 + right_page_cell_count);
+			// current_page.next_page_num = right_page.next_page_num
+			leaf_page_set_next_page_num(
+				current_page,
+				leaf_page_get_next_page_num(right_page)
+			);
+
+			// (deal with parent now)
+			// (parent_page.get_key_count()) PPKC
+			uint32_t parent_page_key_count = internal_page_get_key_count(parent_page);
+			if (current_page_ptr_idx < parent_page_key_count - 1) {
+				// (need to move forward all that's behind, IF ANY) if current_page_ptr_idx < PPKC - 1 ('=' case: skip):
+				// 	void* dest_point = parent_page.get_key_star(current_page_ptr_idx)
+				// 	void* src_point = parent_page.get_key_star(current_page_ptr_idx + 1)
+				// 	size:
+				// 	n = parent page key count, i = current page ptr idx
+				// 	n+1 ptrs, n keys, and currently i ptrs are before cp_ptr, i keys are before cp_ptr
+				// 	hence n+1-i-1 = n-i ptrs ahead of cp_ptr to be moved, n-i-1 keys ahead of cp_ptr to be moved
+				// 	hence size = (n-i) * ptr size + (n-i-1) * key size
+				// 	memmove(dest_point, src_point, (n-i) * ptr size + (n-i-1) * key size)
+				memmove(
+					internal_page_get_key_star(parent_page, current_page_ptr_idx),
+					internal_page_get_key_star(parent_page, current_page_ptr_idx + 1),
+					(parent_page_key_count - current_page_ptr_idx) * INTERNAL_PTR_SIZE + (parent_page_key_count - current_page_ptr_idx - 1) * INTERNAL_KEY_SIZE
+				);
+			}
+			// parent_page.set_key_count(PPKC - 1)
+			internal_page_set_key_count(parent_page, parent_page_key_count - 1);
+
+			// if parent page key count == 0:
+			if (internal_page_get_key_count(parent_page) == 0) {
+				// current_page.parent = PAGER_SENTINEL
+				page_set_parent(current_page, PAGER_SENTINEL);
+				// bt.root_page_num = current_page_number
+				bt->root_page_num = current_page_number;
+			}
+		// else if I can merge with left:
+		} else if (current_page_ptr_idx > 0) {
+			// (merge with left)
+			uint32_t left_page_page_number = internal_page_get_ptr(parent_page, current_page_ptr_idx - 1);
+			Page* left_page = pager_get_page(bt->pager, left_page_page_number);
+			// (uint32_t left_page_cell_count = left_page.get_cell_count())
+			uint32_t left_page_cell_count = leaf_page_get_cell_count(left_page);
+			// (uint32_t current_page_cell_count = current_page.get_cell_count()). This is equal to page_cell_count - 1
+			// memmove(current_page.get_cell(LPCC), current_page.get_cell(0), CPCC * LEAF_CELL_SIZE)
+			memmove(
+				leaf_page_get_cell(current_page, left_page_cell_count),
+				leaf_page_get_cell(current_page, 0),
+				(page_cell_count - 1) * LEAF_CELL_SIZE
+			);
+			// memcpy(current_page.get_cell(0), left_page.get_cell(0), LPCC * LEAF_CELL_SIZE)
+			memcpy(
+				leaf_page_get_cell(current_page, 0),
+				leaf_page_get_cell(left_page, 0),
+				left_page_cell_count * LEAF_CELL_SIZE
+			);
+			// current_page.set_cell_count = CPCC + LPCC
+			leaf_page_set_cell_count(current_page, page_cell_count - 1 + left_page_cell_count);
+
+			// page_before_left_page.next_page_num = current_page
+			// NOTE: fine for doubly linked list setup, so I guess I'll suffer now for forgetting that and merging rightwards instead of left lol
+			Page* page_before_left_page = pager_get_page(bt->pager, bt->root_page_num);
+			while (page_get_node_type(page_before_left_page) == NODE_INTERNAL) {
+				page_before_left_page = pager_get_page(bt->pager, internal_page_get_ptr(page_before_left_page, 0));
+			} // go to the very left leaf page (go DOWN the tree)
+			// If, after downward descent, the page is the left page, we do nothing.
+			if (leaf_page_get_next_page_num(page_before_left_page) != current_page_number) {
+				while (leaf_page_get_next_page_num(page_before_left_page) != left_page_page_number) {
+					page_before_left_page = pager_get_page(bt->pager, leaf_page_get_next_page_num(page_before_left_page));
+				} // go to THE spot (go RIGHT across the linked list)
+				leaf_page_set_next_page_num(
+					page_before_left_page,
+					current_page_number
+				);
+			}
+
+			// (deal with parent now)
+			// (parent_page.get_key_count()) PPKC
+			uint32_t parent_page_key_count = internal_page_get_key_count(parent_page);
+			// memmove(dest_point, src_point, (n-i+1) * ptr size + (n-i) * key size)
+			// size derivation:
+			// n = parent page key count, i = current page ptr idx
+			// n+1 ptrs, n keys, and currently i ptrs are before cp_ptr, i keys are before cp_ptr
+			// hence n+1-i ptrs ahead AND INCLUDING cp_ptr to be moved, n-i keys ahead of cp_ptr to be moved
+			// hence size = (n-i+1) * ptr size + (n-i) * key size
+			memmove(
+				internal_page_get_ptr_star(parent_page, current_page_ptr_idx - 1),
+				internal_page_get_ptr_star(parent_page, current_page_ptr_idx),
+				(parent_page_key_count - current_page_ptr_idx + 1) * INTERNAL_PTR_SIZE + (parent_page_key_count - current_page_ptr_idx) * INTERNAL_KEY_SIZE
+			);
+			// parent_page.set_key_count(PPKC - 1)
+			internal_page_set_key_count(parent_page, parent_page_key_count - 1);
+
+			// if parent page key count == 0:
+			if (internal_page_get_key_count(parent_page) == 0) {
+				// current_page.parent = PAGER_SENTINEL
+				page_set_parent(current_page, PAGER_SENTINEL);
+				// bt.root_page_num = current_page_number
+				bt->root_page_num = current_page_number;
+			}
+		} else {
+			// couldn't happen
+			assert(false); // impossible: node has a parent yet no siblings
+		}
+	}
+
+	// Binary search exclusive right bound
+	uint32_t grandparent_ptr = page_get_parent_page_num(parent_page);
+	// root collapse for 0-key parents
+	if (grandparent_ptr == PAGER_SENTINEL) {
+		if (internal_page_get_key_count(parent_page) == 0) {
+			bt->root_page_num = current_page_number;
+			page_set_parent(current_page, PAGER_SENTINEL);
+		}
+		return true;
+	}
+	Page* grandparent_page = pager_get_page(bt->pager, grandparent_ptr);
+	uint32_t target = internal_page_get_key(parent_page, internal_page_get_key_count(parent_page) - 1);
+	uint32_t n = internal_page_get_key_count(grandparent_page);
+	uint32_t l = 0, r = n;
+	while (l < r) {
+		uint32_t m = l + (r - l) / 2;
+		uint32_t bs_key = internal_page_get_key(grandparent_page, m);
+		if (bs_key <= target) { l = m + 1; }
+		else { r = m; }
+	}
+	internal_page_underflow_check(
+		bt,
+		parent_page,
+		internal_page_get_ptr(grandparent_page, l),
+		l
+	);
+	// internal_page_underflow_check(
+	// 	bt,
+	// 	parent_page,
+	// 	page_get_parent_page_num(current_page),
+	// 	current_page_ptr_idx
+	// );
+	return true;
+}
+
+// Underflowed - borrow from sibling (right first then left)
+// parent: [ ... | ...
+// 				| left_leaf_sib_ptr
+// 				| left_leaf_last_row_key
+// 				| underflowed_leaf_ptr
+// 				| underflowed_leaf_last_row_key
+// 				| right_leaf_sib_ptr | ...]
+// underflowed leaf cell: [ ... | first row | ... | last_row ]
+// left leaf sibl. cell: [ ... | ... | second last row | last row ]
+// right leaf sibl. cell: [ ... | first row | second row | ... ]
+//
+// turns into:
+//
+// parent: [ ... | ...
+// 				| left_leaf_sib_ptr
+// 				| left_leaf_last_row_key
+// 				| underflowed_leaf_ptr
+// 				| borrowed_first_row_key (!!)
+// 				| right_leaf_sib_ptr | ...]
+// underflowed leaf cell: [ ... | ... | last_row | first row ] (!!)
+// left leaf sibl. cell: [ ... | ... | second last row | last row ]
+// right leaf sibl. cell: [ ... | second row | ... ] (!!)
+//
+// OR, if borrowed from the left:
+//
+// parent: [ ... | ...
+// 				| left_leaf_sib_ptr
+// 				| borrowed_last_row_key (!!)
+// 				| underflowed_leaf_ptr
+// 				| underflowed_leaf_last_row_key
+// 				| right_leaf_sib_ptr | ...]
+// underflowed leaf cell: [ ... | last row | first row | ... ] (!!)
+// left leaf sibl. cell: [ ... | ... | second last row ] (!!)
+// right leaf sibl. cell: [ ... | first row | second row | ... ]
+
+
+
+// Delete merge logic:
+// Merge with right:
+//
+//   parent_page
+//                         | <----- deleted ---------> |
+// [ header | ... | cp_ptr | cp_last_cell_key | rp_ptr | rp_last_cell_key | ... ]
+// 				/								\
+// 			   /								 \
+// [ header | ... | cp_last_cell ]  [ header | rp_first_cell | ... | rp_last_cell ]
+//   current_page                      right_page
+//
+// turns into:
+//
+//   parent_page
+// [ header | ... | cp_ptr | rp_last_cell_key | ... ]
+// 					/
+// 				   /
+// [ headers | ... | cp_last_cell | rp_first_cell | ... | rp_last_cell ]
+//   merged_page (from current_page)
+//
+// Steps:
+// - void* insertion_point = current_page.get_cell(cp_last_cell's idx + 1)
+// - (uint32_t current_page_cell_count = current_page.get_cell_count()) CPCC
+// 	- this is equal to page_cell_count - 1
+// - (uint32_t right_page_cell_count = right_page.get_cell_count()) RPCC
+// - memmove(insertion_point, right_page.get_cell(0), LEAF_CELL_SIZE * RPCC)
+// - current_page.set_cell_count = CPCC + RPCC
+// - current_page.next_page_num = right_page.next_page_num
+// (deal with parent now)
+// - (parent_page.get_key_count()) PPKC
+// - (need to move forward all that's behind, IF ANY) if current_page_ptr_idx < PPKC - 1 ('=' case: skip):
+// 	- void* dest_point = parent_page.get_key_star(current_page_ptr_idx)
+// 	- void* src_point = parent_page.get_key_star(current_page_ptr_idx + 1)
+// 	- size:
+// 		- n = parent page key count, i = current page ptr idx
+// 		- n+1 ptrs, n keys, and currently i ptrs are before cp_ptr, i keys are before cp_ptr
+// 		- hence n+1-i-1 = n-i ptrs ahead of cp_ptr to be moved, n-i-1 keys ahead of cp_ptr to be moved
+// 		- hence size = (n-i) * ptr size + (n-i-1) * key size
+// 	- memmove(dest_point, src_point, (n-i) * ptr size + (n-i-1) * key size)
+// - parent_page.set_key_count(PPKC - 1)
+//
+//
+// Merge with left:
+//
+//   parent_page
+//                | <----- deleted ---------> |
+// [ header | ... | lp_ptr | lp_last_cell_key | cp_ptr | ... ]
+// 				/								\
+// 			   /								 \
+// [ header | ... | lp_last_cell ]  [ header | cp_first_cell | ...]
+//   left_page                        current_page
+//
+// turns into:
+//
+//   parent_page
+// [ header | ... | cp_ptr | ... ]
+// 					/
+// 				   /
+// [ headers | ... | lp_last_cell | cp_first_cell | ... ]
+//   merged_page (from current_page)
+//
+// Steps:
+// - (move existing to the right to make space for incoming from left)
+// - (uint32_t left_page_cell_count = left_page.get_cell_count()) LPCC
+// - (uint32_t current_page_cell_count = current_page.get_cell_count()) CPCC
+// 	- this is equal to page_cell_count - 1
+// - memmove(current_page.get_cell(LPCC), current_page.get_cell(0), CPCC * LEAF_CELL_SIZE)
+// - memcpy(current_page.get_cell(0), left_page.get_cell(0), LPCC * LEAF_CELL_SIZE)
+// - current_page.set_cell_count = CPCC + LPCC
+// - page_before_left_page.next_page_num = current_page
+// (deal with parent now)
+// - (parent_page.get_key_count()) PPKC
+// - void* dest_point = parent_page.get_ptr_star(current_page_ptr_idx - 1)
+// - void* src_point = parent_page.get_ptr_star(current_page_ptr_idx)
+// - size:
+// 	- n = parent page key count, i = current page ptr idx
+// 	- n+1 ptrs, n keys, and currently i ptrs are before cp_ptr, i keys are before cp_ptr
+// 	- hence n+1-i ptrs ahead AND INCLUDING cp_ptr to be moved, n-i keys ahead of cp_ptr to be moved
+// 	- hence size = (n-i+1) * ptr size + (n-i) * key size
+// - memmove(dest_point, src_point, (n-i+1) * ptr size + (n-i) * key size)
+// - parent_page.set_key_count(PPKC - 1)
+//
+//
+// BOTH CASES:
+// (After the merge I should check if the parent page has no keys, 1 pointer. If that's true I'll abandon that page, set current page's parent pointer to the sentinel, and point the BTree's root page to that page.)
+// if parent page key count == 0:
+// - current_page.parent = PAGER_SENTINEL
+// - bt.root_page_num = current_page_number
+
+

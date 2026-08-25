@@ -1,0 +1,88 @@
+#ifndef BTREE_H
+#define BTREE_H
+// #define _POSIX_C_SOURCE 200809L
+
+#include <assert.h>
+#include <stdbool.h>
+#include <stdlib.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <string.h>
+
+#include <unistd.h>
+#include <fcntl.h>
+
+#define PAGE_SIZE 4096
+#define TABLE_MAX_PAGES 2048 // pages are not "GC-ed" so have to up it to this size for now...
+
+#define CELL_SIZE 291
+#define PAGE_MAX_CELL_COUNT 14
+// 4096 - (1+4 + 4+4) / 291 = 14 R 9
+#define PAGE_MAX_KEY_COUNT 510
+// 4096 - (1+4 + 4) / 4 = 2x+1 => 2x+1 = 1021 R 3 => x = 510
+#define PAGER_SENTINEL UINT32_MAX
+// sentinel reused in two different contexts: no parent, no next page
+
+typedef struct Pager Pager;
+typedef struct BTree BTree;
+typedef uint8_t Page;
+
+typedef struct {
+	uint32_t id;
+	char username[32];
+	char email[255];
+} Row;
+
+typedef enum {
+	NODE_INTERNAL = 0,
+	NODE_LEAF = 1
+} NodeType;
+
+Pager* pager_open(const char* filename);
+Page* pager_get_page(Pager* pgr, uint32_t page_num);
+void pager_alloc_page(Pager* pgr, uint32_t* new_page_num);
+void pager_close(Pager* pgr);
+
+
+NodeType page_get_node_type(Page* page);
+void page_set_node_type(Page* page, NodeType type);
+uint32_t page_get_parent(Page* page);
+void page_set_parent(Page* page, uint32_t parent_page_number);
+
+
+uint32_t leaf_page_get_cell_count(Page* page);
+void leaf_page_set_cell_count(Page* page, uint32_t n);
+void* leaf_page_get_cell(Page* page, uint32_t n);
+
+uint32_t internal_page_get_key_count(Page* page);
+void internal_page_set_key_count(Page* page, uint32_t n);
+uint32_t internal_page_get_ptr(Page* page, uint32_t i);
+void internal_page_set_ptr(Page* page, uint32_t i, uint32_t new_ptr);
+uint32_t internal_page_get_key(Page* page, uint32_t i);
+void internal_page_set_key(Page* page, uint32_t i, uint32_t new_key);
+
+
+BTree* btree_open(Pager* pgr);
+uint8_t btree_height(BTree* btr);
+void btree_close(BTree* btr);
+
+Pager* btree_get_pager(BTree* btr);
+uint32_t btree_get_root_page_num(BTree* btr);
+void btree_set_root_page_num(BTree* btr, uint32_t new_root_page_num);
+
+
+void serialize_row(Row* src, void* dest);
+void deserialize_row(void* src, Row* dest);
+
+
+void btree_insert(BTree* btr, Row* row);
+uint32_t btree_scan(BTree *btr, Row *out, uint32_t max_rows); // fills out[], returns number of rows written
+// uint32_t btree_find(BTree* btr, uint32_t key);
+bool btree_lookup(BTree *bt, uint32_t key, Row *out);
+
+
+void leaf_split_and_insert(BTree* btr, Page* page, uint32_t page_number, Row* row);
+
+bool btree_delete(BTree* btr, uint32_t key);
+
+#endif
