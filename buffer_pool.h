@@ -6,8 +6,8 @@ typedef struct Frame {
 	uint32_t page_no;
 	uint32_t pin_count;
 	bool dirty;
-	bool referenced;
-} Frame; // struct padding check?
+	uint64_t access_history[2]; // [0]: most recent, [1] 2nd most recent
+} Frame;
 
 typedef uint32_t FrameId;
 #define POOL_SIZE 4
