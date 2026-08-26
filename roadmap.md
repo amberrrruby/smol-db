@@ -4,7 +4,7 @@ Extends the completed B+ tree (Stages 0–11) toward the full scope in SCOPE.md.
 Structured as two iterations: the first learns the implementation (allowed to be messy),
 the second is a clean rewrite that ships as the resume artifact.
 
-**Stack:** C11, Make, no external deps
+**Stack:** C11, no external deps
 **Iteration 1 started:** —
 **Iteration 2 started:** —
 
@@ -21,9 +21,9 @@ Each stage introduces one new concept. Messy is fine; wrong is not.
 |---|---|---|
 | 0 | Layer Refactor | done |
 | 1 | Disk Persistence (pread/pwrite) | done |
-| 2 | Buffer Pool — Basic (clock eviction) | not started |
-| 3 | Buffer Pool — LRU-k Eviction | not started |
-| 4 | WAL — Write Path | not started |
+| 2 | Buffer Pool — Basic (clock eviction) | done |
+| 3 | Buffer Pool — LRU-k Eviction | done |
+| 4 | WAL — Write Path | done |
 | 5 | WAL — Crash Recovery | not started |
 | 6 | Page Free List | not started |
 | 7 | Slotted Page Layout | not started |
@@ -119,7 +119,7 @@ findable after random access patterns (reads trigger eviction and re-read). Veri
 the total number of `pager_write` calls is less than the total number of `bp_pin` calls
 (i.e., caching is actually working).
 
-**Status:** not started
+**Status:** done
 
 **Notes:**
 
@@ -145,7 +145,7 @@ pages that were recently accessed by a point lookup running concurrently. Demons
 with a test: pin frame A (frequent), scan 10x pool-size pages sequentially, assert
 frame A was not evicted.
 
-**Status:** not started
+**Status:** done
 
 **Notes:**
 
@@ -182,7 +182,7 @@ contains the correct number of records (one per page modified). A hexdump of the
 shows valid LSNs in ascending order. The `.db` file may be stale — that is expected
 and correct until recovery is implemented.
 
-**Status:** not started
+**Status:** done
 
 **Notes:**
 

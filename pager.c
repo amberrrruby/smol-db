@@ -46,6 +46,13 @@ void pager_write_page(Pager* pgr, uint32_t page_num, Page* src) {
 void pager_alloc_page(Pager* pgr, uint32_t* new_page_num) {
 	// only extends num_pages and the file - no memory allocation
 	*new_page_num = pgr->num_pages++;
+	uint8_t zeros[PAGE_SIZE] = { 0 };
+	if (pwrite_compat(
+		pgr->fd,
+		zeros,
+		PAGE_SIZE,
+		(off_t) (*new_page_num) * PAGE_SIZE
+	) == -1) { fatal("[pager] pwrite_compat failed"); }
 }
 
 void pager_close(Pager* pgr) {

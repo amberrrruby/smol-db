@@ -6,7 +6,7 @@ disk-backed pages, a buffer pool with LRU eviction, WAL crash recovery, variable
 schema, and a SQL frontend. Built to understand what SQLite and PostgreSQL's storage
 layers actually do, not as a tutorial follow-along.
 
-**Stack:** C11, no external dependencies. Test harness: assert-based C. Build: Make.
+**Stack:** C11, no external dependencies. Test harness: assert-based C.
 **Reference:** CMU 15-445 curriculum (buffer pool, B+ tree, executors, concurrency);
 SQLite file format docs (page layout, WAL protocol) as design reference only.
 
