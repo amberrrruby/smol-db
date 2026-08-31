@@ -17,9 +17,9 @@
 
 #define CELL_SIZE 291
 #define PAGE_MAX_CELL_COUNT 14
-// 4096 - (1+4 + 4+4) / 291 = 14 R 9
-#define PAGE_MAX_KEY_COUNT 510
-// 4096 - (1+4 + 4) / 4 = 2x+1 => 2x+1 = 1021 R 3 => x = 510
+// 4096 - (1+4+4 + 4+4) / 291 = 14 R 5
+#define PAGE_MAX_KEY_COUNT 508
+// 4096 - (1+4+4 + 4) / 4 = 2x+1 => 2x+1 = 1020 R 3 => x = 509
 #define PAGER_SENTINEL UINT32_MAX
 // sentinel reused in two different contexts: no parent, no next page
 
@@ -48,6 +48,8 @@ NodeType page_get_node_type(Page* page);
 void page_set_node_type(Page* page, NodeType type);
 uint32_t page_get_parent(Page* page);
 void page_set_parent(Page* page, uint32_t parent_page_number);
+uint64_t page_get_lsn(Page* page);
+void page_set_lsn(Page* page, uint64_t lsn);
 
 
 uint32_t leaf_page_get_cell_count(Page* page);

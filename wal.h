@@ -1,4 +1,11 @@
-#include "pager.h"
+#ifndef WAL_H
+#define WAL_H
+#define _POSIX_C_SOURCE 200809L
+// #include "pager.h"
+#include <stdint.h>
+
+typedef uint8_t Page;
+#define PAGE_SIZE 4096
 
 typedef struct {
     int      fd;
@@ -22,3 +29,8 @@ uint64_t wal_begin_write(uint32_t page_no,
                          const uint8_t *page_image); // writes + fsyncs; returns new LSN
 void     wal_flush(void);                     // fsync only; for explicit flush calls
 uint64_t wal_get_flushed_lsn(void);
+
+int wal_recover(const char *db_path, const char *wal_path);
+// Returns 0 on success (including "no WAL file, nothing to do").
+// Returns -1 on I/O error. Torn-write detection stops replay early — not an error.
+#endif

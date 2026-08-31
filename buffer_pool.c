@@ -1,5 +1,6 @@
 #include <assert.h>
 #include "buffer_pool.h"
+#include "wal.h"
 
 #define INVALID_FRAME UINT32_MAX
 
@@ -59,6 +60,19 @@ void bp_init(Pager* p) {
 // 	}
 // }
 
+static void evict_frame(FrameId victim) {
+	if (frames[victim].dirty) {
+		uint64_t page_lsn = page_get_lsn((Page*) frames[victim].data);
+		if (page_lsn > wal_get_flushed_lsn()) { wal_flush(); }
+		pager_write_page(pager, frames[victim].page_no, data[victim]);
+		frames[victim].dirty = false;
+	}
+
+	if (frames[victim].page_no != INVALID_FRAME) {
+		page_to_frame[frames[victim].page_no] = INVALID_FRAME;
+	}
+}
+
 FrameId bp_pin(uint32_t page_no) {
 	// Check if it's already in buffer pool cache (check for cache hit)
 	FrameId frame_id = page_to_frame[page_no];
@@ -80,14 +94,7 @@ FrameId bp_pin(uint32_t page_no) {
 	if (victim == INVALID_FRAME) { fatal("buffer pool exhausted, all frames pinned"); }
 
 	// Evicting the victim
-	if (frames[victim].dirty) {
-		pager_write_page(pager, frames[victim].page_no, data[victim]);
-		frames[victim].dirty = false;
-	}
-
-	if (frames[victim].page_no != INVALID_FRAME) {
-		page_to_frame[frames[victim].page_no] = INVALID_FRAME;
-	}
+	evict_frame(victim);
 
 	pager_read_page(pager, page_no, data[victim]);
 	page_to_frame[page_no] = victim;
