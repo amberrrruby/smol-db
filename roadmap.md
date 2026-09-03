@@ -24,8 +24,8 @@ Each stage introduces one new concept. Messy is fine; wrong is not.
 | 2 | Buffer Pool — Basic (clock eviction) | done |
 | 3 | Buffer Pool — LRU-k Eviction | done |
 | 4 | WAL — Write Path | done |
-| 5 | WAL — Crash Recovery | not started |
-| 6 | Page Free List | not started |
+| 5 | WAL — Crash Recovery | done |
+| 6 | Page Free List | done |
 | 7 | Slotted Page Layout | not started |
 | 8 | Schema Catalog | not started |
 | 9 | Multiple Tables | not started |
@@ -213,7 +213,7 @@ the recovery guarantee: all committed writes survive, no partial writes appear.
    failures from `verify_tree_structure`; no partial/corrupt rows.
    Run this test 10 times with different kill points.
 
-**Status:** not started
+**Status:** done
 
 **Notes:**
 
@@ -239,9 +239,7 @@ rows (triggering merges, freeing pages). Insert 900 new rows. Assert that the fi
 size is not larger than after the initial 1000 inserts (freed pages were reused, not
 new pages allocated). Verify with `stat`.
 
-**Status:** not started
-
-**Notes:**
+**Status:** done
 
 ---
 

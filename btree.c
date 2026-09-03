@@ -12,7 +12,15 @@ enum {
 	COMMON_HEADER_SIZE = PAGE_LSN_OFFSET + PAGE_LSN_SIZE,
 
 
-	CATALOG_ROOT_PAGE_OFFSET = COMMON_HEADER_SIZE,
+	CATALOG_PASSWORD_OFFSET = COMMON_HEADER_SIZE,
+	CATALOG_PASSWORD_SIZE = sizeof(uint64_t),
+	CATALOG_NUM_PAGES_OFFSET = CATALOG_PASSWORD_OFFSET + CATALOG_PASSWORD_SIZE,
+	CATALOG_NUM_PAGES_SIZE = sizeof(uint32_t),
+	CATALOG_ROOT_PAGE_OFFSET = CATALOG_NUM_PAGES_OFFSET + CATALOG_NUM_PAGES_SIZE,
+	CATALOG_ROOT_PAGE_SIZE = sizeof(uint32_t),
+	CATALOG_FREE_LIST_HEAD_OFFSET = CATALOG_ROOT_PAGE_OFFSET + CATALOG_ROOT_PAGE_SIZE,
+	CATALOG_FREE_LIST_HEAD_SIZE = sizeof(uint32_t),
+	CATALOG_LEAF_HEADER_SIZE = CATALOG_FREE_LIST_HEAD_OFFSET + CATALOG_FREE_LIST_HEAD_SIZE,
 
 
 	INTERNAL_NUM_CELLS_OFFSET = COMMON_HEADER_SIZE,
@@ -163,6 +171,46 @@ void internal_page_set_key(Page* page, uint32_t i, uint32_t new_key) {
 	*(uint32_t*) (page + INTERNAL_HEADER_SIZE + i * INTERNAL_PAIR_SIZE + INTERNAL_PTR_SIZE) = new_key;
 }
 
+uint64_t catalog_page_get_password(Page* page) {
+    uint64_t password;
+    memcpy(&password, page + CATALOG_PASSWORD_OFFSET, CATALOG_PASSWORD_SIZE);
+    return password;
+}
+
+void catalog_page_set_password(Page* page, uint64_t password) {
+    memcpy(page + CATALOG_PASSWORD_OFFSET, &password, CATALOG_PASSWORD_SIZE);
+}
+
+uint32_t catalog_page_get_num_pages(Page* page) {
+	uint32_t num_pages;
+	memcpy(&num_pages, page + CATALOG_NUM_PAGES_OFFSET, CATALOG_NUM_PAGES_SIZE);
+	return num_pages;
+}
+
+void catalog_page_set_num_pages(Page* page, uint32_t num_pages) {
+	memcpy(page + CATALOG_NUM_PAGES_OFFSET, &num_pages, CATALOG_NUM_PAGES_SIZE);
+}
+
+uint32_t catalog_page_get_root_page_num(Page* page) {
+    uint32_t root;
+    memcpy(&root, page + CATALOG_ROOT_PAGE_OFFSET, CATALOG_ROOT_PAGE_SIZE);
+    return root;
+}
+
+void catalog_page_set_root_page_num(Page* page, uint32_t root) {
+    memcpy(page + CATALOG_ROOT_PAGE_OFFSET, &root, CATALOG_ROOT_PAGE_SIZE);
+}
+
+uint32_t catalog_page_get_free_list_head(Page* page) {
+    uint32_t head;
+    memcpy(&head, page + CATALOG_FREE_LIST_HEAD_OFFSET, CATALOG_FREE_LIST_HEAD_SIZE);
+    return head;
+}
+
+void catalog_page_set_free_list_head(Page* page, uint32_t head) {
+    memcpy(page + CATALOG_FREE_LIST_HEAD_OFFSET, &head, CATALOG_FREE_LIST_HEAD_SIZE);
+}
+
 
 BTree* btree_open(Pager* pgr) {
 	BTree* btr = calloc(1, sizeof(BTree));
@@ -174,14 +222,7 @@ BTree* btree_open(Pager* pgr) {
 	if (pgr->num_pages == 0) {
 		uint32_t catalog_page_num;
 		pager_alloc_page(pgr, &catalog_page_num);
-		// TODO: catalog page getter-setter wrappers
-		uint32_t* catalog_page = (uint32_t*) pager_get_page(pgr, 0);
-		// root page = 1
-		*(uint32_t*) catalog_page = 1; // num_pages section
-		// num_pages: 0 if we exclude the catalog page (zeroed out by defaulted, so do nothing)
-		// TODO: who else will change catalog_page? num_pages - so pager_alloc_page and maybe the page GC later
-
-		// NOTE: in distributed settings this would be a critical section, since we want catalog to be page 0, root to be page 1, and so no pager_alloc_page calls are allowed in between right?
+		Page* catalog_page = pager_get_page(pgr, 0);
 
 		uint32_t root_page_num;
 		pager_alloc_page(pgr, &root_page_num);
@@ -194,7 +235,10 @@ BTree* btree_open(Pager* pgr) {
 		leaf_page_set_next_page_num(root, PAGER_SENTINEL);
 	} else {
 		Page* catalog_page = pager_get_page(pgr, 0);
-		btree_set_root_page_num(btr, *(uint32_t*) catalog_page); // TODO: wrapper
+		btree_set_root_page_num(
+			btr,
+			catalog_page_get_root_page_num(catalog_page)
+		);
 	}
 
 	return btr;
@@ -228,8 +272,13 @@ uint32_t btree_get_root_page_num(BTree* btr) {
 
 void btree_set_root_page_num(BTree* btr, uint32_t new_root_page_num) {
 	Page* catalog_page = pager_get_page(btr->pager, 0);
-	*(uint32_t*) (catalog_page + CATALOG_ROOT_PAGE_OFFSET) = new_root_page_num;
+	// WAL: WRITE STARTS HERE (CATALOG PAGE)
+	catalog_page_set_root_page_num(catalog_page, new_root_page_num);
+	// WAL: WRITE ENDS HERE (CATALOG PAGE)
 	btr->root_page_num = new_root_page_num;
+
+	uint64_t lsn = wal_begin_write(0, page_get_lsn(catalog_page), catalog_page);
+	page_set_lsn(catalog_page, lsn);
 }
 
 
@@ -290,28 +339,90 @@ Page* pager_get_page(Pager* pgr, uint32_t page_num) {
 }
 
 void pager_alloc_page(Pager* pgr, uint32_t* new_page_num) {
-	if (pgr->num_pages == TABLE_MAX_PAGES) {
-		fprintf(stderr, "failed to allocate new page as pager is full\n");
-		exit(EXIT_FAILURE);
+	Page* catalog_page = pgr->num_pages == 0 ? NULL : pager_get_page(pgr, 0); // to deal with when catalog_page hasn't even created. chicken-and-egg problem
+	uint32_t head = pgr->num_pages == 0 ? 0 : catalog_page_get_free_list_head(catalog_page); // same here
+
+	if (head != 0) {
+		// Pop from free list
+		Page* freed_page = pager_get_page(pgr, head);
+		uint32_t next;
+		memcpy(&next, freed_page, sizeof(uint32_t));
+
+		// WAL: WRITE STARTS HERE (CATALOG PAGE)
+		catalog_page_set_free_list_head(catalog_page, next);
+		// WAL: WRITE ENDS HERE (CATALOG PAGE)
+		uint64_t catalog_page_lsn = wal_begin_write(
+			0,
+			page_get_lsn(catalog_page),
+			catalog_page
+		);
+		page_set_lsn(catalog_page, catalog_page_lsn);
+		*new_page_num = head;
+	} else {
+		if (catalog_page == NULL) {
+			catalog_page = calloc(1, PAGE_SIZE);
+			if (catalog_page == NULL) {
+				fatal("[pager] malloc failed allocating catalog page");
+			}
+			assert(pgr->pages[0] == NULL); // 0 hardcoded from the ternary above!
+			pgr->pages[0] = catalog_page;
+			pgr->num_pages++;
+		}
+		// Free list empty - extend file
+		if (pgr->num_pages == TABLE_MAX_PAGES) {
+			fprintf(stderr, "failed to allocate new page as pager is full\n");
+			exit(EXIT_FAILURE);
+		}
+
+		uint32_t last_page_num = pgr->num_pages;
+		Page* new_page = calloc(1, PAGE_SIZE);
+		if (new_page == NULL) {
+			fatal("[pager] malloc failed allocating page");
+		}
+
+		assert(pgr->pages[last_page_num] == NULL);
+		pgr->pages[last_page_num] = new_page;
+		pgr->num_pages++;
+
+		// change num_pages on catalog page
+		// WAL: WRITE STARTS HERE (CATALOG PAGE)
+		catalog_page_set_num_pages(catalog_page, pgr->num_pages);
+		// WAL: WRITE ENDS HERE (CATALOG PAGE)
+		uint64_t catalog_page_lsn = wal_begin_write(
+			0,
+			page_get_lsn(catalog_page),
+			catalog_page
+		);
+		page_set_lsn(catalog_page, catalog_page_lsn);
+
+		*new_page_num = last_page_num;
 	}
+}
 
-	uint32_t last_page_num = pgr->num_pages;
-	Page* new_page = calloc(1, PAGE_SIZE);
-	if (new_page == NULL) {
-		fatal("[pager] malloc failed allocating page");
-	}
-
-	assert(pgr->pages[last_page_num] == NULL);
-	pgr->pages[last_page_num] = new_page;
-	pgr->num_pages++;
-
-	// change num_pages on catalog page
+void pager_free_page(Pager* pgr, uint32_t page_number) {
+	//     head
+	//      [] -> [] -> [] -> null
+	// ^^^^ free page added here
 	Page* catalog_page = pager_get_page(pgr, 0);
-	// TODO: catalog page getter-setter wrappers
+	uint32_t current_head = catalog_page_get_free_list_head(catalog_page); // Read out the current free list head's page number.
 	
-	// WAL: WRITE STARTS HERE (CATALOG PAGE)
-	*(uint32_t*) (catalog_page + CATALOG_ROOT_PAGE_OFFSET) += 1;
+	// WAL: WRITE STARTS HERE (FREED PAGE)
+	Page* freed_page = pager_get_page(pgr, page_number);
+	memcpy(
+		freed_page,
+		&current_head,
+		sizeof(uint32_t)
+	); // Write next_free directly onto the first 4 bytes of the freed page
+	// WAL: WRITE ENDS HERE (FREED PAGE)
+	uint64_t freed_page_lsn = wal_begin_write(
+		page_number,
+		page_get_lsn(freed_page),
+		freed_page
+	);
+	page_set_lsn(freed_page, freed_page_lsn);
 
+	// WAL: WRITE STARTS HERE (CATALOG PAGE)
+	catalog_page_set_free_list_head(catalog_page, page_number);
 	// WAL: WRITE ENDS HERE (CATALOG PAGE)
 	uint64_t catalog_page_lsn = wal_begin_write(
 		0,
@@ -319,9 +430,6 @@ void pager_alloc_page(Pager* pgr, uint32_t* new_page_num) {
 		catalog_page
 	);
 	page_set_lsn(catalog_page, catalog_page_lsn);
-
-	*new_page_num = last_page_num;
-	// return new_page;
 }
 
 void pager_close(Pager* pgr) {
@@ -400,7 +508,6 @@ void btree_insert(BTree* btr, Row* row) {
 		if (curr < key) { left = mid + 1; }
 		else { right = mid; }
 	}
-
 	void* insertion_point_on_page = leaf_page_get_cell(current_page, right);
 
 	// WAL: WRITE STARTS HERE
@@ -663,6 +770,9 @@ void internal_split_and_insert(
 				parent_page
 			);
 			page_set_lsn(parent_page, parent_page_lsn);
+
+			// FREE LIST: SPLITTED PAGE IS GC-ED
+			pager_free_page(pgr, page_number);
 		}
 	}
 
@@ -848,7 +958,6 @@ void leaf_split_and_insert(BTree* btr, Page* page, uint32_t page_number, Row* ro
 			if (curr_key < tmp[mid].id) { left = mid2 + 1; }
 			else { right = mid2; }
 		}
-		// If it's the very last ptr? `right` would still point to the last KEY, and since we always minus one to take the left side PTR, we need to check???
 
 		// WAL: WRITE STARTS HERE (PARENT OF SPLITTED LEAF PAGE)
 		// the original ptr slot = left_leaf_page_num
@@ -924,6 +1033,9 @@ void leaf_split_and_insert(BTree* btr, Page* page, uint32_t page_number, Row* ro
 			parent_page
 		);
 		page_set_lsn(parent_page, parent_page_lsn);
+
+		// FREE LIST: SPLITTED LEAF PAGE IS GC-ED
+		pager_free_page(pgr, page_number);
 	}
 
 	// Leaves:
@@ -1122,6 +1234,9 @@ void internal_page_underflow_check(
 				);
 			}
 			internal_page_set_key_count(parent_page, parent_page_key_count - 1);
+
+			// FREE LIST: RIGHT PAGE IS GC-ED
+			pager_free_page(bt->pager, right_page_ptr);
 		} else if (current_page_ptr_idx > 0) {
 			// Merge from left case
 			uint32_t sep_key = internal_page_get_key(parent_page, current_page_ptr_idx - 1);
@@ -1167,6 +1282,8 @@ void internal_page_underflow_check(
 				(parent_page_key_count - current_page_ptr_idx + 1) * INTERNAL_PTR_SIZE + (parent_page_key_count - current_page_ptr_idx) * INTERNAL_KEY_SIZE
 			);
 			internal_page_set_key_count(parent_page, parent_page_key_count - 1);
+			// FREE LIST: LEFT PAGE IS GC-ED
+			pager_free_page(bt->pager, left_page_ptr);
 		} else {
 			assert(false); // shouldn't happen
 		}
@@ -1186,7 +1303,7 @@ void internal_page_underflow_check(
 			while (l < r) {
 				uint32_t m = l + (r - l) / 2;
 				uint32_t bs_key = internal_page_get_key(grandparent_page, m);
-				if (bs_key < target) { l = m + 1; } // hmm?
+				if (bs_key < target) { l = m + 1; }
 				else { r = m; }
 			}
 			internal_page_underflow_check(
@@ -1225,6 +1342,7 @@ bool btree_delete(BTree* bt, uint32_t key) {
 	uint32_t current_page_number = bt->root_page_num;
 	uint32_t current_page_ptr_idx;
 	Page* parent_page;
+	uint32_t captured_parent_page_number;
 	while (page_get_node_type(current_page) == NODE_INTERNAL) {
 		// Binary search routine - exclusive bounds.
 		uint32_t left = 0;
@@ -1244,6 +1362,7 @@ bool btree_delete(BTree* bt, uint32_t key) {
 			current_page_number
 		);
 	}
+	captured_parent_page_number = page_get_parent_page_num(current_page);
 	
 	// We've made it to the leaf page.
 	// Binary search routine - exclusive bounds.
@@ -1470,7 +1589,30 @@ bool btree_delete(BTree* bt, uint32_t key) {
 				page_set_parent(current_page, PAGER_SENTINEL);
 				// bt.root_page_num = current_page_number
 				bt->root_page_num = current_page_number;
+
+				// WAL: WRITE ENDS HERE (CURRENT, PARENT PAGE)
+				uint64_t current_page_lsn = wal_begin_write(
+					current_page_number,
+					page_get_lsn(current_page),
+					current_page
+				);
+				uint64_t parent_page_lsn = wal_begin_write(
+					captured_parent_page_number,
+					page_get_lsn(parent_page),
+					parent_page
+				);
+				page_set_lsn(current_page, current_page_lsn);
+				page_set_lsn(parent_page, parent_page_lsn);
+
+				// FREE LIST: 0-KEY PARENT PAGE IS GC-ED
+				pager_free_page(bt->pager, captured_parent_page_number);
+				// FREE LIST: RIGHT PAGE IS GC-ED
+				pager_free_page(bt->pager, right_page_page_number);
+				return true;
 			}
+
+			// FREE LIST: RIGHT PAGE IS GC-ED
+			pager_free_page(bt->pager, right_page_page_number);
 		// else if I can merge with left:
 		} else if (current_page_ptr_idx > 0) {
 			// (merge with left)
@@ -1545,7 +1687,29 @@ bool btree_delete(BTree* bt, uint32_t key) {
 				page_set_parent(current_page, PAGER_SENTINEL);
 				// bt.root_page_num = current_page_number
 				bt->root_page_num = current_page_number;
+
+				// WAL: WRITE ENDS HERE (CURRENT, PARENT PAGE)
+				uint64_t current_page_lsn = wal_begin_write(
+					current_page_number,
+					page_get_lsn(current_page),
+					current_page
+				);
+				uint64_t parent_page_lsn = wal_begin_write(
+					captured_parent_page_number,
+					page_get_lsn(parent_page),
+					parent_page
+				);
+				page_set_lsn(current_page, current_page_lsn);
+				page_set_lsn(parent_page, parent_page_lsn);
+
+				// FREE LIST: 0-KEY PARENT PAGE IS GC-ED
+				pager_free_page(bt->pager, captured_parent_page_number);
+				// FREE LIST: LEFT PAGE IS GC-ED
+				pager_free_page(bt->pager, left_page_page_number);
+				return true;
 			}
+			// FREE LIST: LEFT PAGE IS GC-ED
+			pager_free_page(bt->pager, left_page_page_number);
 		} else {
 			// couldn't happen
 			assert(false); // impossible: node has a parent yet no siblings
@@ -1556,10 +1720,10 @@ bool btree_delete(BTree* bt, uint32_t key) {
 	uint32_t grandparent_ptr = page_get_parent_page_num(parent_page);
 	// root collapse for 0-key parents
 	if (grandparent_ptr == PAGER_SENTINEL) {
-		if (internal_page_get_key_count(parent_page) == 0) {
-			bt->root_page_num = current_page_number;
-			page_set_parent(current_page, PAGER_SENTINEL);
-		}
+		// if (internal_page_get_key_count(parent_page) == 0) {
+		// 	bt->root_page_num = current_page_number;
+		// 	page_set_parent(current_page, PAGER_SENTINEL);
+		// }
 
 		// WAL: WRITE ENDS HERE (CURRENT, PARENT PAGE)
 		uint64_t current_page_lsn = wal_begin_write(
@@ -1568,7 +1732,7 @@ bool btree_delete(BTree* bt, uint32_t key) {
 			current_page
 		);
 		uint64_t parent_page_lsn = wal_begin_write(
-			page_get_parent_page_num(current_page),
+			captured_parent_page_number,
 			page_get_lsn(parent_page),
 			parent_page
 		);
@@ -1611,7 +1775,7 @@ bool btree_delete(BTree* bt, uint32_t key) {
 
 	// WAL: WRITE ENDS HERE (PARENT PAGE)
 	uint64_t parent_page_lsn = wal_begin_write(
-		page_get_parent_page_num(current_page),
+		captured_parent_page_number,
 		page_get_lsn(parent_page),
 		parent_page
 	);

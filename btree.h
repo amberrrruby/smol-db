@@ -87,4 +87,11 @@ void leaf_split_and_insert(BTree* btr, Page* page, uint32_t page_number, Row* ro
 
 bool btree_delete(BTree* btr, uint32_t key);
 
+uint64_t catalog_page_get_password(Page* page);
+void catalog_page_set_password(Page* page, uint64_t password);
+uint32_t catalog_page_get_root_page_num(Page* page);
+void catalog_page_set_root_page_num(Page* page, uint32_t root);
+uint32_t catalog_page_get_free_list_head(Page* page);
+void catalog_page_set_free_list_head(Page* page, uint32_t head);
+
 #endif

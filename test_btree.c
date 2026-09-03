@@ -58,8 +58,8 @@ TEST(test_pager_alloc) {
 
 	uint32_t new_page_num;
 	pager_alloc_page(p, &new_page_num);
-	assert(new_page_num == 0);
-	void *page = pager_get_page(p, 0);
+	assert(new_page_num == 1); // this should be 1 after the catalog page addition
+	void *page = pager_get_page(p, 1); // same here. changed 0 -> 1 for both lines!
 	assert(page != NULL);
 
 	pager_close(p);
