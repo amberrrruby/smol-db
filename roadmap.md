@@ -26,7 +26,7 @@ Each stage introduces one new concept. Messy is fine; wrong is not.
 | 4 | WAL — Write Path | done |
 | 5 | WAL — Crash Recovery | done |
 | 6 | Page Free List | done |
-| 7 | Slotted Page Layout | not started |
+| 7 | Slotted Page Layout | deferred |
 | 8 | Schema Catalog | not started |
 | 9 | Multiple Tables | not started |
 | 10 | Cursor / Iterator API | not started |
@@ -270,9 +270,12 @@ The B+ tree binary search operates on `slot[i].key` — no change to search logi
 correctly. Delete a middle row; the slot is marked as a tombstone (length=0); a
 subsequent `page_compact()` call reclaims the space; `verify_tree_structure` passes.
 
-**Status:** not started
+**Status:** deferred to Iteration 2+
 
-**Notes:**
+**Notes:** Slotted pages require a near-complete rewrite of leaf insertion, scan,
+deletion, split, and merge logic. Doing it correctly from the start in Iteration 2
+is cleaner than bolting it onto existing leaf code. Fixed-size rows continue through
+Stages 8–13. Drop "slotted-page" from the resume bullet until Iteration 2 ships.
 
 ---
 
@@ -441,6 +444,15 @@ Assert zero data races. Assert all inserted keys are findable after all threads 
 **Status:** not started
 
 **Notes:**
+
+---
+
+## Out of scope - noted for future
+
+**MVCC:** Requires a transaction ID system, snapshot semantics, an undo log (not
+just redo), a version chain per row, and a vacuum process. Depends on BEGIN / COMMIT /
+ROLLBACK being implemented first, which requires a WAL redesign. Not an extension
+of this engine - a separate project.
 
 ---
 

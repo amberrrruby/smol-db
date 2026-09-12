@@ -37,6 +37,8 @@ SQLite file format docs (page layout, WAL protocol) as design reference only.
 - JOINs, aggregates, subqueries
 - Network protocol / client-server mode
 - Full SQL compliance
+- Slotted page layout (deferred to Iteration 2 — fixed-size rows used through Iteration 1)
+- MVCC / snapshot isolation (requires transaction IDs, undo log, vacuum — a separate project)
 
 ---
 
