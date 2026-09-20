@@ -23,7 +23,9 @@ static void cleanup(void) {
 static BTree* fresh_tree(void) {
     cleanup();
     Pager* pgr = pager_open(DB_PATH);
-    return btree_open(pgr);
+    BTree* res = btree_open(pgr);
+	// failed the above line
+	return res;
 }
 
 static void close_tree(BTree* btr) {

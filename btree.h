@@ -13,15 +13,19 @@
 #include <fcntl.h>
 
 #define PAGE_SIZE 4096
-#define TABLE_MAX_PAGES 2048 // pages are not "GC-ed" so have to up it to this size for now...
+#define TABLE_MAX_PAGES 2048
 
 #define CELL_SIZE 291
 #define PAGE_MAX_CELL_COUNT 14
-// 4096 - (1+4+4 + 4+4) / 291 = 14 R 5
+// 4096 - (1+4+8 + 4+4) / 291 = 14 R 1
 #define PAGE_MAX_KEY_COUNT 508
-// 4096 - (1+4+4 + 4) / 4 = 2x+1 => 2x+1 = 1020 R 3 => x = 509
+// 4096 - (1+4+8 + 4) / 4 = 2x+1 => 2x+1 = 1019 R 3 => x = 509
 #define PAGER_SENTINEL UINT32_MAX
 // sentinel reused in two different contexts: no parent, no next page
+#define CATALOG_ENTRY_SIZE 68
+// 4 + 64 = 68
+#define CATALOG_PAGE_MAX_ENTRY_COUNT 59
+// 4096 - (1+4+8 + 8+4+4+1) / 68 = 59 R 54
 
 typedef struct Pager Pager;
 typedef struct BTree BTree;
@@ -32,6 +36,11 @@ typedef struct {
 	char username[32];
 	char email[255];
 } Row;
+
+typedef struct __attribute__((packed)) {
+	char name[64];
+	uint32_t root_page_num;
+} CatalogEntry;
 
 typedef enum {
 	NODE_INTERNAL = 0,
@@ -89,9 +98,15 @@ bool btree_delete(BTree* btr, uint32_t key);
 
 uint64_t catalog_page_get_password(Page* page);
 void catalog_page_set_password(Page* page, uint64_t password);
-uint32_t catalog_page_get_root_page_num(Page* page);
-void catalog_page_set_root_page_num(Page* page, uint32_t root);
 uint32_t catalog_page_get_free_list_head(Page* page);
 void catalog_page_set_free_list_head(Page* page, uint32_t head);
+
+uint32_t catalog_page_get_num_entries(Page* page);
+void catalog_page_set_num_entries(Page* page, uint32_t num_entries);
+CatalogEntry catalog_page_get_entry(Page* page, size_t entry_index);
+void catalog_page_set_entry(Page* page, CatalogEntry entry, size_t entry_index);
+
+uint32_t catalog_page_create_table(Pager* pager, const char* name);
+void catalog_page_drop_table(Pager* pager, const char* name);
 
 #endif

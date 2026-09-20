@@ -1,6 +1,8 @@
 #include "btree.h"
 #include "wal.h"
 
+#define STAGE8_TABLE_NAME "mainMAINmainMAINmainMAINmainMAINmainMAINmainMAINmainMAINmainMAIN" // for testing the 64 char limit
+
 // general btree layout
 enum {
 	NODE_TYPE_OFFSET = 0,
@@ -16,11 +18,11 @@ enum {
 	CATALOG_PASSWORD_SIZE = sizeof(uint64_t),
 	CATALOG_NUM_PAGES_OFFSET = CATALOG_PASSWORD_OFFSET + CATALOG_PASSWORD_SIZE,
 	CATALOG_NUM_PAGES_SIZE = sizeof(uint32_t),
-	CATALOG_ROOT_PAGE_OFFSET = CATALOG_NUM_PAGES_OFFSET + CATALOG_NUM_PAGES_SIZE,
-	CATALOG_ROOT_PAGE_SIZE = sizeof(uint32_t),
-	CATALOG_FREE_LIST_HEAD_OFFSET = CATALOG_ROOT_PAGE_OFFSET + CATALOG_ROOT_PAGE_SIZE,
+	CATALOG_FREE_LIST_HEAD_OFFSET = CATALOG_NUM_PAGES_OFFSET + CATALOG_NUM_PAGES_SIZE,
 	CATALOG_FREE_LIST_HEAD_SIZE = sizeof(uint32_t),
-	CATALOG_LEAF_HEADER_SIZE = CATALOG_FREE_LIST_HEAD_OFFSET + CATALOG_FREE_LIST_HEAD_SIZE,
+	CATALOG_NUM_ENTRIES_OFFSET = CATALOG_FREE_LIST_HEAD_OFFSET + CATALOG_FREE_LIST_HEAD_SIZE,
+	CATALOG_NUM_ENTRIES_SIZE = sizeof(uint8_t), // calculation done in btree.h, this is enough
+	CATALOG_HEADER_SIZE = CATALOG_NUM_ENTRIES_OFFSET + CATALOG_NUM_ENTRIES_SIZE,
 
 
 	INTERNAL_NUM_CELLS_OFFSET = COMMON_HEADER_SIZE,
@@ -171,6 +173,28 @@ void internal_page_set_key(Page* page, uint32_t i, uint32_t new_key) {
 	*(uint32_t*) (page + INTERNAL_HEADER_SIZE + i * INTERNAL_PAIR_SIZE + INTERNAL_PTR_SIZE) = new_key;
 }
 
+static uint32_t catalog_page_get_table_index(Page* catalog_page, const char* name) {
+	size_t entry_index = 0;
+	while (entry_index < CATALOG_PAGE_MAX_ENTRY_COUNT
+		&& !strncmp(
+			catalog_page_get_entry(catalog_page, entry_index).name,
+			name,
+			64
+		)) {
+		entry_index++;
+	}
+	if (entry_index == CATALOG_PAGE_MAX_ENTRY_COUNT) { fatal("[catalog] tried to find table from catalog that didn't exist"); }
+	return entry_index;
+}
+
+static int is_catalog_entry_empty(CatalogEntry entry) {
+	if (entry.root_page_num) { return 0; }
+	for (uint32_t i = 0; i < 64; i++) {
+		if (entry.name[i]) { return 0; }
+	}
+	return 1;
+}
+
 uint64_t catalog_page_get_password(Page* page) {
     uint64_t password;
     memcpy(&password, page + CATALOG_PASSWORD_OFFSET, CATALOG_PASSWORD_SIZE);
@@ -191,16 +215,6 @@ void catalog_page_set_num_pages(Page* page, uint32_t num_pages) {
 	memcpy(page + CATALOG_NUM_PAGES_OFFSET, &num_pages, CATALOG_NUM_PAGES_SIZE);
 }
 
-uint32_t catalog_page_get_root_page_num(Page* page) {
-    uint32_t root;
-    memcpy(&root, page + CATALOG_ROOT_PAGE_OFFSET, CATALOG_ROOT_PAGE_SIZE);
-    return root;
-}
-
-void catalog_page_set_root_page_num(Page* page, uint32_t root) {
-    memcpy(page + CATALOG_ROOT_PAGE_OFFSET, &root, CATALOG_ROOT_PAGE_SIZE);
-}
-
 uint32_t catalog_page_get_free_list_head(Page* page) {
     uint32_t head;
     memcpy(&head, page + CATALOG_FREE_LIST_HEAD_OFFSET, CATALOG_FREE_LIST_HEAD_SIZE);
@@ -209,6 +223,167 @@ uint32_t catalog_page_get_free_list_head(Page* page) {
 
 void catalog_page_set_free_list_head(Page* page, uint32_t head) {
     memcpy(page + CATALOG_FREE_LIST_HEAD_OFFSET, &head, CATALOG_FREE_LIST_HEAD_SIZE);
+}
+
+uint32_t catalog_page_get_num_entries(Page* page) {
+	uint32_t num_entries;
+	memcpy(&num_entries, page + CATALOG_NUM_ENTRIES_OFFSET, CATALOG_NUM_ENTRIES_SIZE);
+	return num_entries;
+}
+
+void catalog_page_set_num_entries(Page* page, uint32_t num_entries) {
+	memcpy(page + CATALOG_NUM_ENTRIES_OFFSET, &num_entries, CATALOG_NUM_ENTRIES_SIZE);
+}
+
+CatalogEntry catalog_page_get_entry(Page* catalog_page, size_t entry_index) {
+	if (entry_index >= CATALOG_PAGE_MAX_ENTRY_COUNT) {
+		fatal("[catalog] tried to get an OOB entry_index");
+	}
+	CatalogEntry entry;
+	memcpy(&entry, catalog_page + CATALOG_HEADER_SIZE + (entry_index * CATALOG_ENTRY_SIZE), CATALOG_ENTRY_SIZE);
+	return entry;
+}
+
+// Ugly cover-my-ass solution...
+CatalogEntry* catalog_page_get_entry_star(Page* catalog_page, size_t entry_index) {
+	if (entry_index >= CATALOG_PAGE_MAX_ENTRY_COUNT) {
+		fatal("[catalog] tried to get an OOB entry_index");
+	}
+	return (CatalogEntry*) (catalog_page + CATALOG_HEADER_SIZE + (entry_index * CATALOG_ENTRY_SIZE));
+}
+
+void catalog_page_set_entry(Page* catalog_page, CatalogEntry entry, size_t entry_index) {
+	if (entry_index >= CATALOG_PAGE_MAX_ENTRY_COUNT) {
+		fatal("[catalog] tried to set an OOB entry_index");
+	}
+	memcpy(catalog_page + CATALOG_HEADER_SIZE + (entry_index * CATALOG_ENTRY_SIZE), &entry, CATALOG_ENTRY_SIZE);
+}
+
+uint32_t catalog_page_get_root_page_num(Page* catalog_page, const char* name) {
+    return catalog_page_get_entry(
+		catalog_page,
+		catalog_page_get_table_index(catalog_page, name)
+	).root_page_num;
+}
+
+void catalog_page_set_root_page_num(Page* catalog_page, const char* name, uint32_t root_page_num) {
+	catalog_page_get_entry_star(
+		catalog_page,
+		catalog_page_get_table_index(catalog_page, name)
+	)->root_page_num = root_page_num;
+}
+
+
+uint32_t catalog_page_create_table(Pager* pager, const char* name) {
+	Page* catalog_page = pager_get_page(pager, 0);
+	size_t entry_index = 0;
+	CatalogEntry entry;
+	uint32_t num_entries = catalog_page_get_num_entries(catalog_page);
+	while (entry_index < CATALOG_PAGE_MAX_ENTRY_COUNT) {
+		entry = catalog_page_get_entry(catalog_page, entry_index);
+		if (is_catalog_entry_empty(entry)) { break; }
+		if (!strncmp(entry.name, name, 64)) { fatal("[catalog] tried to create a table with an existing name"); }
+		entry_index++;
+	}
+	if (entry_index >= CATALOG_PAGE_MAX_ENTRY_COUNT) {
+		fatal("[catalog] tried to create a table while catalog page entries are full");
+	}
+	// Else, found an empty entry.
+	
+	// uint32_t catalog_page_num;
+	// pager_alloc_page(pgr, &catalog_page_num);
+	// Page* catalog_page = pager_get_page(pgr, 0);
+	uint32_t new_root_page_num;
+	pager_alloc_page(pager, &new_root_page_num);
+	memset(&entry, 0, sizeof(entry));
+	strncpy(entry.name, name, 64);
+	entry.root_page_num = new_root_page_num;
+
+	// WAL: WRITE STARTS HERE (CATALOG PAGE)
+	catalog_page_set_entry(catalog_page, entry, entry_index);
+	catalog_page_set_num_entries(catalog_page, 1 + num_entries);
+	// WAL: WRITE ENDS HERE (CATALOG PAGE)
+
+	uint64_t lsn = wal_begin_write(0, page_get_lsn(catalog_page), catalog_page);
+	page_set_lsn(catalog_page, lsn);
+
+	return new_root_page_num;
+}
+
+
+void pager_free_page(Pager* pgr, uint32_t page_number) {
+	//     head
+	//      [] -> [] -> [] -> null
+	// ^^^^ free page added here
+	Page* catalog_page = pager_get_page(pgr, 0);
+	uint32_t current_head = catalog_page_get_free_list_head(catalog_page); // Read out the current free list head's page number.
+	
+	// WAL: WRITE STARTS HERE (FREED PAGE)
+	Page* freed_page = pager_get_page(pgr, page_number);
+	memcpy(
+		freed_page,
+		&current_head,
+		sizeof(uint32_t)
+	); // Write next_free directly onto the first 4 bytes of the freed page
+	// WAL: WRITE ENDS HERE (FREED PAGE)
+	uint64_t freed_page_lsn = wal_begin_write(
+		page_number,
+		page_get_lsn(freed_page),
+		freed_page
+	);
+	page_set_lsn(freed_page, freed_page_lsn);
+
+	// WAL: WRITE STARTS HERE (CATALOG PAGE)
+	catalog_page_set_free_list_head(catalog_page, page_number);
+	// WAL: WRITE ENDS HERE (CATALOG PAGE)
+	uint64_t catalog_page_lsn = wal_begin_write(
+		0,
+		page_get_lsn(catalog_page),
+		catalog_page
+	);
+	page_set_lsn(catalog_page, catalog_page_lsn);
+}
+
+// Post-order traversal of the B+-tree. Recursion is fine due to B+-tree advantages.
+static void _pager_free_page_recursive(Pager* pager, uint32_t page_number) {
+	Page* page = pager_get_page(pager, page_number);
+
+	// Base case
+	if (page_get_node_type(page) == NODE_LEAF) { pager_free_page(pager, page_number); return; }
+
+	// Recursive case
+	for (uint32_t i = 0; i < internal_page_get_key_count(page) + 1; i++) {
+		uint32_t child_page_number = internal_page_get_ptr(page, i);
+		_pager_free_page_recursive(pager, child_page_number);
+	}
+	pager_free_page(pager, page_number);
+}
+
+void catalog_page_drop_table(Pager* pager, const char* name) {
+	Page* catalog_page = pager_get_page(pager, 0);
+	size_t entry_index = 0;
+	CatalogEntry entry;
+	uint32_t num_entries = catalog_page_get_num_entries(catalog_page);
+	while (entry_index < CATALOG_PAGE_MAX_ENTRY_COUNT) {
+		entry = catalog_page_get_entry(catalog_page, entry_index);
+		if (!strncmp(entry.name, name, 64)) { break; }
+		entry_index++;
+	}
+	if (entry_index == CATALOG_PAGE_MAX_ENTRY_COUNT) {
+		fatal("[catalog] tried to drop a table whose name doesn't exist in catalog");
+	}
+	// Else, found the name-matched entry.
+	_pager_free_page_recursive(pager, entry.root_page_num);
+
+	// Clear the entry in the catalog page.
+	memset(&entry, 0, sizeof(entry));
+	// WAL: WRITE STARTS HERE (CATALOG PAGE)
+	catalog_page_set_entry(catalog_page, entry, entry_index);
+	catalog_page_set_num_entries(catalog_page, num_entries - 1);
+	// WAL: WRITE ENDS HERE (CATALOG PAGE)
+
+	uint64_t lsn = wal_begin_write(0, page_get_lsn(catalog_page), catalog_page);
+	page_set_lsn(catalog_page, lsn);
 }
 
 
@@ -222,10 +397,8 @@ BTree* btree_open(Pager* pgr) {
 	if (pgr->num_pages == 0) {
 		uint32_t catalog_page_num;
 		pager_alloc_page(pgr, &catalog_page_num);
-		Page* catalog_page = pager_get_page(pgr, 0);
 
-		uint32_t root_page_num;
-		pager_alloc_page(pgr, &root_page_num);
+		uint32_t root_page_num = catalog_page_create_table(pgr, STAGE8_TABLE_NAME);
 		btree_set_root_page_num(btr, root_page_num);
 
 		Page* root = pager_get_page(pgr, root_page_num);
@@ -237,7 +410,7 @@ BTree* btree_open(Pager* pgr) {
 		Page* catalog_page = pager_get_page(pgr, 0);
 		btree_set_root_page_num(
 			btr,
-			catalog_page_get_root_page_num(catalog_page)
+			catalog_page_get_root_page_num(catalog_page, STAGE8_TABLE_NAME)
 		);
 	}
 
@@ -273,7 +446,7 @@ uint32_t btree_get_root_page_num(BTree* btr) {
 void btree_set_root_page_num(BTree* btr, uint32_t new_root_page_num) {
 	Page* catalog_page = pager_get_page(btr->pager, 0);
 	// WAL: WRITE STARTS HERE (CATALOG PAGE)
-	catalog_page_set_root_page_num(catalog_page, new_root_page_num);
+	catalog_page_set_root_page_num(catalog_page, STAGE8_TABLE_NAME, new_root_page_num);
 	// WAL: WRITE ENDS HERE (CATALOG PAGE)
 	btr->root_page_num = new_root_page_num;
 
@@ -399,38 +572,6 @@ void pager_alloc_page(Pager* pgr, uint32_t* new_page_num) {
 	}
 }
 
-void pager_free_page(Pager* pgr, uint32_t page_number) {
-	//     head
-	//      [] -> [] -> [] -> null
-	// ^^^^ free page added here
-	Page* catalog_page = pager_get_page(pgr, 0);
-	uint32_t current_head = catalog_page_get_free_list_head(catalog_page); // Read out the current free list head's page number.
-	
-	// WAL: WRITE STARTS HERE (FREED PAGE)
-	Page* freed_page = pager_get_page(pgr, page_number);
-	memcpy(
-		freed_page,
-		&current_head,
-		sizeof(uint32_t)
-	); // Write next_free directly onto the first 4 bytes of the freed page
-	// WAL: WRITE ENDS HERE (FREED PAGE)
-	uint64_t freed_page_lsn = wal_begin_write(
-		page_number,
-		page_get_lsn(freed_page),
-		freed_page
-	);
-	page_set_lsn(freed_page, freed_page_lsn);
-
-	// WAL: WRITE STARTS HERE (CATALOG PAGE)
-	catalog_page_set_free_list_head(catalog_page, page_number);
-	// WAL: WRITE ENDS HERE (CATALOG PAGE)
-	uint64_t catalog_page_lsn = wal_begin_write(
-		0,
-		page_get_lsn(catalog_page),
-		catalog_page
-	);
-	page_set_lsn(catalog_page, catalog_page_lsn);
-}
 
 void pager_close(Pager* pgr) {
 	for (uint32_t i = 0; i < pgr->num_pages; ++i) {

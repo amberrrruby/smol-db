@@ -803,7 +803,7 @@ TEST(test_persist_and_reload) {
 
 
 /* ── main ────────────────────────────────────────────────────── */
-/* Do: !gcc -std=c11 -Wall -Wextra -g test_btree.c btree.c -o test_btree */
+/* Do: !gcc -std=c11 -Wall -Wextra -g test_btree.c btree.c wal.c crc32.c -o test_btree */
 
 int main(void) {
 	printf("\nRunning B-tree tests\n");

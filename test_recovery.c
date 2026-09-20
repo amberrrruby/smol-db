@@ -1,4 +1,5 @@
 // test/test_recovery.c
+// !gcc -std=c11 -Wall -Wextra -g test_recovery.c btree.c wal.c crc32.c -o test_recovery
 #define _POSIX_C_SOURCE 200809L
 #include <assert.h>
 #include <stdio.h>
