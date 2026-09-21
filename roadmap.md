@@ -27,7 +27,7 @@ Each stage introduces one new concept. Messy is fine; wrong is not.
 | 5 | WAL — Crash Recovery | done |
 | 6 | Page Free List | done |
 | 7 | Slotted Page Layout | deferred |
-| 8 | Schema Catalog | not started |
+| 8 | Schema Catalog | done |
 | 9 | Multiple Tables | not started |
 | 10 | Cursor / Iterator API | not started |
 | 11 | SQL Tokenizer | not started |
@@ -293,9 +293,9 @@ Reopen the database. The table definition is restored from page 0. `CREATE TABLE
 a duplicate name returns an error. `DROP TABLE` removes the entry and adds root page
 to the free list.
 
-**Status:** not started
+**Status:** done
 
-**Notes:**
+**Notes:** Since schema fixed, table definition doesn't fit well. That part is deferred - only preparations for multiple tables (stage 9) is done.
 
 ---
 

@@ -1,8 +1,6 @@
 #include "btree.h"
 #include "wal.h"
 
-#define STAGE8_TABLE_NAME "mainMAINmainMAINmainMAINmainMAINmainMAINmainMAINmainMAINmainMAIN" // for testing the 64 char limit
-
 // general btree layout
 enum {
 	NODE_TYPE_OFFSET = 0,
@@ -75,6 +73,7 @@ struct Pager {
 };
 
 struct BTree {
+	char name[64];
 	Pager* pager;
 	uint32_t root_page_num;
 };
@@ -176,14 +175,17 @@ void internal_page_set_key(Page* page, uint32_t i, uint32_t new_key) {
 static uint32_t catalog_page_get_table_index(Page* catalog_page, const char* name) {
 	size_t entry_index = 0;
 	while (entry_index < CATALOG_PAGE_MAX_ENTRY_COUNT
-		&& !strncmp(
+		&& strncmp(
 			catalog_page_get_entry(catalog_page, entry_index).name,
 			name,
 			64
 		)) {
 		entry_index++;
 	}
-	if (entry_index == CATALOG_PAGE_MAX_ENTRY_COUNT) { fatal("[catalog] tried to find table from catalog that didn't exist"); }
+	if (entry_index == CATALOG_PAGE_MAX_ENTRY_COUNT) {
+		fprintf(stderr, "[WARNING] tried to find table with the name %s but it didn't exist. 0xFFFFFFFF returned\n", name);
+		return TABLE_NOT_FOUND_SENTINEL;
+	}
 	return entry_index;
 }
 
@@ -237,7 +239,8 @@ void catalog_page_set_num_entries(Page* page, uint32_t num_entries) {
 
 CatalogEntry catalog_page_get_entry(Page* catalog_page, size_t entry_index) {
 	if (entry_index >= CATALOG_PAGE_MAX_ENTRY_COUNT) {
-		fatal("[catalog] tried to get an OOB entry_index");
+		fprintf(stderr, "[WARNING] tried to access table with entry index %lx which is OOB. { 0 } returned\n", entry_index);
+		return (CatalogEntry) { 0 };
 	}
 	CatalogEntry entry;
 	memcpy(&entry, catalog_page + CATALOG_HEADER_SIZE + (entry_index * CATALOG_ENTRY_SIZE), CATALOG_ENTRY_SIZE);
@@ -247,7 +250,9 @@ CatalogEntry catalog_page_get_entry(Page* catalog_page, size_t entry_index) {
 // Ugly cover-my-ass solution...
 CatalogEntry* catalog_page_get_entry_star(Page* catalog_page, size_t entry_index) {
 	if (entry_index >= CATALOG_PAGE_MAX_ENTRY_COUNT) {
-		fatal("[catalog] tried to get an OOB entry_index");
+		// fatal("[catalog] tried to get an OOB entry_index");
+		fprintf(stderr, "[WARNING] tried to access table with entry index %lx which is OOB. NULL returned\n", entry_index);
+		return NULL;
 	}
 	return (CatalogEntry*) (catalog_page + CATALOG_HEADER_SIZE + (entry_index * CATALOG_ENTRY_SIZE));
 }
@@ -260,10 +265,9 @@ void catalog_page_set_entry(Page* catalog_page, CatalogEntry entry, size_t entry
 }
 
 uint32_t catalog_page_get_root_page_num(Page* catalog_page, const char* name) {
-    return catalog_page_get_entry(
-		catalog_page,
-		catalog_page_get_table_index(catalog_page, name)
-	).root_page_num;
+	uint32_t index = catalog_page_get_table_index(catalog_page, name);
+	if (index == TABLE_NOT_FOUND_SENTINEL) { return PAGER_SENTINEL; }
+    return catalog_page_get_entry(catalog_page, index).root_page_num;
 }
 
 void catalog_page_set_root_page_num(Page* catalog_page, const char* name, uint32_t root_page_num) {
@@ -274,7 +278,7 @@ void catalog_page_set_root_page_num(Page* catalog_page, const char* name, uint32
 }
 
 
-uint32_t catalog_page_create_table(Pager* pager, const char* name) {
+void catalog_page_create_table(Pager* pager, const char* name) {
 	Page* catalog_page = pager_get_page(pager, 0);
 	size_t entry_index = 0;
 	CatalogEntry entry;
@@ -290,11 +294,14 @@ uint32_t catalog_page_create_table(Pager* pager, const char* name) {
 	}
 	// Else, found an empty entry.
 	
-	// uint32_t catalog_page_num;
-	// pager_alloc_page(pgr, &catalog_page_num);
-	// Page* catalog_page = pager_get_page(pgr, 0);
 	uint32_t new_root_page_num;
 	pager_alloc_page(pager, &new_root_page_num);
+
+	Page* new_root_page = pager_get_page(pager, new_root_page_num);
+	page_set_node_type(new_root_page, NODE_LEAF);
+	page_set_parent(new_root_page, PAGER_SENTINEL);
+	leaf_page_set_next_page_num(new_root_page, PAGER_SENTINEL);
+
 	memset(&entry, 0, sizeof(entry));
 	strncpy(entry.name, name, 64);
 	entry.root_page_num = new_root_page_num;
@@ -306,8 +313,6 @@ uint32_t catalog_page_create_table(Pager* pager, const char* name) {
 
 	uint64_t lsn = wal_begin_write(0, page_get_lsn(catalog_page), catalog_page);
 	page_set_lsn(catalog_page, lsn);
-
-	return new_root_page_num;
 }
 
 
@@ -387,33 +392,30 @@ void catalog_page_drop_table(Pager* pager, const char* name) {
 }
 
 
-BTree* btree_open(Pager* pgr) {
+// Bootstrap function for initializing the Pager for B+-tree use.
+void btree_init(Pager* pgr) {
+	if (pgr->num_pages != 0) {
+		fatal("[pager] a non-empty pager is given for bootstrapping a B+-tree contexted pager");
+	}
+
+	uint32_t catalog_page_num;
+	pager_alloc_page(pgr, &catalog_page_num);
+}
+
+BTree* btree_open(Pager* pgr, const char* name) {
 	BTree* btr = calloc(1, sizeof(BTree));
 	if (btr == NULL) {
 		fatal("[btree] malloc failed allocating btree");
 	}
 	btr->pager = pgr;
 
-	if (pgr->num_pages == 0) {
-		uint32_t catalog_page_num;
-		pager_alloc_page(pgr, &catalog_page_num);
-
-		uint32_t root_page_num = catalog_page_create_table(pgr, STAGE8_TABLE_NAME);
-		btree_set_root_page_num(btr, root_page_num);
-
-		Page* root = pager_get_page(pgr, root_page_num);
-		page_set_node_type(root, NODE_LEAF);
-		// leaf_page_set_cell_count(root, 0); // done by calloc
-		page_set_parent(root, PAGER_SENTINEL);
-		leaf_page_set_next_page_num(root, PAGER_SENTINEL);
-	} else {
-		Page* catalog_page = pager_get_page(pgr, 0);
-		btree_set_root_page_num(
-			btr,
-			catalog_page_get_root_page_num(catalog_page, STAGE8_TABLE_NAME)
-		);
+	Page* catalog_page = pager_get_page(pgr, 0);
+	uint32_t root_page_num = catalog_page_get_root_page_num(catalog_page, name);
+	if (root_page_num == PAGER_SENTINEL) {
+		free(btr); // I have a bad feeling about this...
+		return NULL;
 	}
-
+	btree_set_root_page_num(btr, root_page_num);
 	return btr;
 }
 
@@ -446,7 +448,7 @@ uint32_t btree_get_root_page_num(BTree* btr) {
 void btree_set_root_page_num(BTree* btr, uint32_t new_root_page_num) {
 	Page* catalog_page = pager_get_page(btr->pager, 0);
 	// WAL: WRITE STARTS HERE (CATALOG PAGE)
-	catalog_page_set_root_page_num(catalog_page, STAGE8_TABLE_NAME, new_root_page_num);
+	catalog_page_set_root_page_num(catalog_page, btr->name, new_root_page_num);
 	// WAL: WRITE ENDS HERE (CATALOG PAGE)
 	btr->root_page_num = new_root_page_num;
 
@@ -2050,4 +2052,22 @@ bool btree_delete(BTree* bt, uint32_t key) {
 // - current_page.parent = PAGER_SENTINEL
 // - bt.root_page_num = current_page_number
 
+uint32_t _testuse_btree_scan_count(BTree *bt) {
+    uint32_t count = 0;
+    uint32_t page_num = btree_get_root_page_num(bt);
+    // walk to leftmost leaf
+    while (true) {
+        Page *page = pager_get_page(bt->pager, page_num);
+        if (page_get_node_type(page) == NODE_LEAF) break;
+        page_num = internal_page_get_ptr(page, 0);
+    }
+    while (true) {
+        Page *page = pager_get_page(bt->pager, page_num);
+        count += leaf_page_get_cell_count(page);
+        uint32_t next = leaf_page_get_next_page_num(page);
+        if (next == PAGER_SENTINEL) break;
+        page_num = next;
+    }
+    return count;
+}
 

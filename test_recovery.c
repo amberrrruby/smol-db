@@ -13,6 +13,7 @@
 
 #define DB_PATH  "test_recovery.db"
 #define WAL_PATH "test_recovery.db.wal"
+#define MAIN_TABLE_NAME "Main"
 
 static void clean_slate(void) {
 	unlink(DB_PATH);
@@ -28,7 +29,9 @@ static void run_trial(int kill_after, int total_rows) {
 	if (pid == 0) {
 		// child: open and insert rows until killed
 		Pager* pgr = pager_open(DB_PATH);
-		BTree* btr = btree_open(pgr);
+		btree_init(pgr);
+		catalog_page_create_table(pgr, MAIN_TABLE_NAME);
+		BTree* btr = btree_open(pgr, MAIN_TABLE_NAME);
 
 		for (int i = 0; i < total_rows; i++) {
 			Row row = { .id = (uint32_t)i };
@@ -53,7 +56,7 @@ static void run_trial(int kill_after, int total_rows) {
 
 	// reopen — pager_open calls wal_recover internally
 	Pager* pgr = pager_open(DB_PATH);
-	BTree* btr = btree_open(pgr);
+	BTree* btr = btree_open(pgr, MAIN_TABLE_NAME);
 
 	// all rows up to and including kill_after must be present
 	for (int i = 0; i <= kill_after; i++) {

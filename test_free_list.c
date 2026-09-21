@@ -10,6 +10,8 @@
 #include "btree.h"
 #include "wal.h"
 
+#define MAIN_TABLE_NAME "Main"
+
 /* ── helpers ─────────────────────────────────────────────────────────────── */
 
 static const char* DB_PATH  = "test_freelist.db";
@@ -23,9 +25,9 @@ static void cleanup(void) {
 static BTree* fresh_tree(void) {
     cleanup();
     Pager* pgr = pager_open(DB_PATH);
-    BTree* res = btree_open(pgr);
-	// failed the above line
-	return res;
+	btree_init(pgr);
+	catalog_page_create_table(pgr, MAIN_TABLE_NAME);
+	return btree_open(pgr, MAIN_TABLE_NAME);
 }
 
 static void close_tree(BTree* btr) {
@@ -104,7 +106,7 @@ static int test_file_does_not_grow_after_reuse(void) {
 
     /* Phase 2 */
     Pager* pgr = pager_open(DB_PATH);
-    btr = btree_open(pgr);
+    btr = btree_open(pgr, MAIN_TABLE_NAME);
     for (uint32_t i = 1; i <= 900; i++) {
         btree_delete(btr, i);
     }
@@ -112,7 +114,7 @@ static int test_file_does_not_grow_after_reuse(void) {
 
     /* Phase 3 */
     pgr = pager_open(DB_PATH);
-    btr = btree_open(pgr);
+    btr = btree_open(pgr, MAIN_TABLE_NAME);
     for (uint32_t i = 1001; i <= 1900; i++) {
         Row r = make_row(i);
         btree_insert(btr, &r);
@@ -138,14 +140,14 @@ static int test_all_rows_retrievable_after_reuse(void) {
     close_tree(btr);
 
     Pager* pgr = pager_open(DB_PATH);
-    btr = btree_open(pgr);
+    btr = btree_open(pgr, MAIN_TABLE_NAME);
     for (uint32_t i = 1; i <= 900; i++) {
         btree_delete(btr, i);
     }
     close_tree(btr);
 
     pgr = pager_open(DB_PATH);
-    btr = btree_open(pgr);
+    btr = btree_open(pgr, MAIN_TABLE_NAME);
     for (uint32_t i = 1001; i <= 1900; i++) {
         Row r = make_row(i);
         btree_insert(btr, &r);
@@ -154,7 +156,7 @@ static int test_all_rows_retrievable_after_reuse(void) {
 
     /* Verify */
     pgr = pager_open(DB_PATH);
-    btr = btree_open(pgr);
+    btr = btree_open(pgr, MAIN_TABLE_NAME);
 
     int ok = 1;
     Row out;
@@ -194,14 +196,14 @@ static int test_scan_sorted_after_reuse(void) {
     close_tree(btr);
 
     Pager* pgr = pager_open(DB_PATH);
-    btr = btree_open(pgr);
+    btr = btree_open(pgr, MAIN_TABLE_NAME);
     for (uint32_t i = 1; i <= 150; i++) {
         btree_delete(btr, i);
     }
     close_tree(btr);
 
     pgr = pager_open(DB_PATH);
-    btr = btree_open(pgr);
+    btr = btree_open(pgr, MAIN_TABLE_NAME);
     for (uint32_t i = 201; i <= 350; i++) {
         Row r = make_row(i);
         btree_insert(btr, &r);
@@ -209,7 +211,7 @@ static int test_scan_sorted_after_reuse(void) {
     close_tree(btr);
 
     pgr = pager_open(DB_PATH);
-    btr = btree_open(pgr);
+    btr = btree_open(pgr, MAIN_TABLE_NAME);
 
     Row rows[500];
     uint32_t n = btree_scan(btr, rows, 500);
@@ -264,7 +266,7 @@ static int test_freelist_chain_integrity(void) {
 
     /* Reopen and alloc once — head should advance to second */
     pgr = pager_open(DB_PATH);
-    btr = btree_open(pgr);
+    btr = btree_open(pgr, MAIN_TABLE_NAME);
 
 	for (uint32_t i = 9001; i <= 9001 + PAGE_MAX_CELL_COUNT + 1; i++) {
 		Row r = make_row(i);
@@ -302,7 +304,7 @@ static int test_crash_recovery_during_free(void) {
     assert(pid >= 0);
     if (pid == 0) {
         Pager* pgr = pager_open(DB_PATH);
-        BTree* child_btr = btree_open(pgr);
+        BTree* child_btr = btree_open(pgr, MAIN_TABLE_NAME);
         for (uint32_t i = 1; i <= 200; i++) {
             btree_delete(child_btr, i);
             if (i == 100) raise(SIGKILL);   /* killed mid-delete */
@@ -317,7 +319,7 @@ static int test_crash_recovery_during_free(void) {
     /* Recovery + verify: rows before kill point may or may not be deleted;
      * no assertion failures, no corrupt rows, tree structurally sound. */
     Pager* pgr = pager_open(DB_PATH);   /* triggers wal_recover internally */
-    btr = btree_open(pgr);
+    btr = btree_open(pgr, MAIN_TABLE_NAME);
 
     int ok = 1;
     Row out;

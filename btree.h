@@ -26,6 +26,7 @@
 // 4 + 64 = 68
 #define CATALOG_PAGE_MAX_ENTRY_COUNT 59
 // 4096 - (1+4+8 + 8+4+4+1) / 68 = 59 R 54
+#define TABLE_NOT_FOUND_SENTINEL UINT32_MAX
 
 typedef struct Pager Pager;
 typedef struct BTree BTree;
@@ -73,7 +74,8 @@ uint32_t internal_page_get_key(Page* page, uint32_t i);
 void internal_page_set_key(Page* page, uint32_t i, uint32_t new_key);
 
 
-BTree* btree_open(Pager* pgr);
+void btree_init(Pager* pgr);
+BTree* btree_open(Pager* pgr, const char* name);
 uint8_t btree_height(BTree* btr);
 void btree_close(BTree* btr);
 
@@ -106,7 +108,9 @@ void catalog_page_set_num_entries(Page* page, uint32_t num_entries);
 CatalogEntry catalog_page_get_entry(Page* page, size_t entry_index);
 void catalog_page_set_entry(Page* page, CatalogEntry entry, size_t entry_index);
 
-uint32_t catalog_page_create_table(Pager* pager, const char* name);
+void catalog_page_create_table(Pager* pager, const char* name);
 void catalog_page_drop_table(Pager* pager, const char* name);
+
+uint32_t _testuse_btree_scan_count(BTree *bt);
 
 #endif

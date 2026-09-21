@@ -25,6 +25,7 @@ static int tests_passed = 0;
 } while (0)
 
 #define TEST(name) static void name(const char* _dbfile)
+#define MAIN_TABLE_NAME "mainMAINmainMAINmainMAINmainMAINmainMAINmainMAINmainMAINmainMAIN"
 
 static void insert_n_rows(BTree *bt, uint32_t n) {
 	for (uint32_t i = 1; i <= n; i++) {
@@ -67,7 +68,9 @@ TEST(test_pager_alloc) {
 
 TEST(test_tree_init) {
 	Pager *p  = pager_open(_dbfile);
-	BTree *bt = btree_open(p);
+	btree_init(p);
+	catalog_page_create_table(p, MAIN_TABLE_NAME);
+	BTree *bt = btree_open(p, MAIN_TABLE_NAME);
 	assert(bt != NULL);
 	assert(btree_height(bt) == 1);   /* just a root leaf */
 	btree_close(bt);
@@ -79,7 +82,9 @@ TEST(test_tree_init) {
 
 TEST(test_leaf_insert_scan) {
 	Pager *p  = pager_open(_dbfile);
-	BTree *bt = btree_open(p);
+	btree_init(p);
+	catalog_page_create_table(p, MAIN_TABLE_NAME);
+	BTree *bt = btree_open(p, MAIN_TABLE_NAME);
 
 	Row rows[3] = {
 		{1, "alice",   "alice@example.com"},
@@ -101,7 +106,9 @@ TEST(test_leaf_insert_scan) {
 
 TEST(test_find_existing_key) {
     Pager *p  = pager_open(_dbfile);
-    BTree *bt = btree_open(p);
+	btree_init(p);
+	catalog_page_create_table(p, MAIN_TABLE_NAME);
+    BTree *bt = btree_open(p, MAIN_TABLE_NAME);
 
     Row rows[3] = {
         {10, "alice",   "alice@example.com"},
@@ -121,7 +128,9 @@ TEST(test_find_existing_key) {
 
 TEST(test_find_missing_key) {
     Pager *p  = pager_open(_dbfile);
-    BTree *bt = btree_open(p);
+	btree_init(p);
+	catalog_page_create_table(p, MAIN_TABLE_NAME);
+    BTree *bt = btree_open(p, MAIN_TABLE_NAME);
 
     Row rows[3] = {
         {10, "alice",   "alice@example.com"},
@@ -145,7 +154,9 @@ TEST(test_find_missing_key) {
 
 TEST(test_split_creates_internal_root) {
 	Pager *p  = pager_open(_dbfile);
-	BTree *bt = btree_open(p);
+	btree_init(p);
+	catalog_page_create_table(p, MAIN_TABLE_NAME);
+	BTree *bt = btree_open(p, MAIN_TABLE_NAME);
 
 	insert_n_rows(bt, PAGE_MAX_CELL_COUNT + 1);
 
@@ -159,7 +170,9 @@ TEST(test_split_creates_internal_root) {
 
 TEST(test_split_children_are_leaves) {
 	Pager *p  = pager_open(_dbfile);
-	BTree *bt = btree_open(p);
+	btree_init(p);
+	catalog_page_create_table(p, MAIN_TABLE_NAME);
+	BTree *bt = btree_open(p, MAIN_TABLE_NAME);
 
 	insert_n_rows(bt, PAGE_MAX_CELL_COUNT + 1);
 
@@ -183,7 +196,9 @@ TEST(test_split_children_are_leaves) {
 
 TEST(test_split_key_distribution) {
 	Pager *p  = pager_open(_dbfile);
-	BTree *bt = btree_open(p);
+	btree_init(p);
+	catalog_page_create_table(p, MAIN_TABLE_NAME);
+	BTree *bt = btree_open(p, MAIN_TABLE_NAME);
 
 	insert_n_rows(bt, PAGE_MAX_CELL_COUNT + 1);
 
@@ -224,7 +239,9 @@ TEST(test_split_key_distribution) {
 
 TEST(test_lookup_left_child) {
 	Pager *p  = pager_open(_dbfile);
-	BTree *bt = btree_open(p);
+	btree_init(p);
+	catalog_page_create_table(p, MAIN_TABLE_NAME);
+	BTree *bt = btree_open(p, MAIN_TABLE_NAME);
 	insert_n_rows(bt, PAGE_MAX_CELL_COUNT + 1);
 
 	Row out;
@@ -236,7 +253,9 @@ TEST(test_lookup_left_child) {
 
 TEST(test_lookup_right_child) {
 	Pager *p  = pager_open(_dbfile);
-	BTree *bt = btree_open(p);
+	btree_init(p);
+	catalog_page_create_table(p, MAIN_TABLE_NAME);
+	BTree *bt = btree_open(p, MAIN_TABLE_NAME);
 	insert_n_rows(bt, PAGE_MAX_CELL_COUNT + 1);
 
 	uint32_t last = PAGE_MAX_CELL_COUNT + 1;
@@ -249,7 +268,9 @@ TEST(test_lookup_right_child) {
 
 TEST(test_lookup_at_split_boundary) {
 	Pager *p  = pager_open(_dbfile);
-	BTree *bt = btree_open(p);
+	btree_init(p);
+	catalog_page_create_table(p, MAIN_TABLE_NAME);
+	BTree *bt = btree_open(p, MAIN_TABLE_NAME);
 	insert_n_rows(bt, PAGE_MAX_CELL_COUNT + 1);
 
 	/* sep is the last key in the left leaf (= the separator key stored in the root) */
@@ -263,7 +284,9 @@ TEST(test_lookup_at_split_boundary) {
 
 TEST(test_lookup_missing_after_split) {
 	Pager *p  = pager_open(_dbfile);
-	BTree *bt = btree_open(p);
+	btree_init(p);
+	catalog_page_create_table(p, MAIN_TABLE_NAME);
+	BTree *bt = btree_open(p, MAIN_TABLE_NAME);
 	insert_n_rows(bt, PAGE_MAX_CELL_COUNT + 1);
 
 	Row out;
@@ -275,7 +298,9 @@ TEST(test_lookup_missing_after_split) {
 /* btree_insert must also descend — verify it doesn't crash and the new key is findable */
 TEST(test_insert_into_existing_split) {
 	Pager *p  = pager_open(_dbfile);
-	BTree *bt = btree_open(p);
+	btree_init(p);
+	catalog_page_create_table(p, MAIN_TABLE_NAME);
+	BTree *bt = btree_open(p, MAIN_TABLE_NAME);
 	insert_n_rows(bt, PAGE_MAX_CELL_COUNT + 2);   /* triggers split, then one more insert */
 
 	uint32_t extra = PAGE_MAX_CELL_COUNT + 2;
@@ -291,7 +316,9 @@ TEST(test_insert_into_existing_split) {
 
 TEST(test_scan_single_leaf) {
     Pager *p  = pager_open(_dbfile);
-    BTree *bt = btree_open(p);
+	btree_init(p);
+	catalog_page_create_table(p, MAIN_TABLE_NAME);
+    BTree *bt = btree_open(p, MAIN_TABLE_NAME);
     insert_n_rows(bt, 3);
 
     Row out[3];
@@ -304,7 +331,9 @@ TEST(test_scan_single_leaf) {
 
 TEST(test_scan_after_split_count) {
     Pager *p  = pager_open(_dbfile);
-    BTree *bt = btree_open(p);
+	btree_init(p);
+	catalog_page_create_table(p, MAIN_TABLE_NAME);
+    BTree *bt = btree_open(p, MAIN_TABLE_NAME);
     uint32_t total = PAGE_MAX_CELL_COUNT + 1;
     insert_n_rows(bt, total);
 
@@ -316,7 +345,9 @@ TEST(test_scan_after_split_count) {
 
 TEST(test_scan_after_split_sorted_order) {
     Pager *p  = pager_open(_dbfile);
-    BTree *bt = btree_open(p);
+	btree_init(p);
+	catalog_page_create_table(p, MAIN_TABLE_NAME);
+    BTree *bt = btree_open(p, MAIN_TABLE_NAME);
     uint32_t total = PAGE_MAX_CELL_COUNT + 1;
     insert_n_rows(bt, total);
 
@@ -329,7 +360,9 @@ TEST(test_scan_after_split_sorted_order) {
 
 TEST(test_scan_after_split_exact_ids) {
     Pager *p  = pager_open(_dbfile);
-    BTree *bt = btree_open(p);
+	btree_init(p);
+	catalog_page_create_table(p, MAIN_TABLE_NAME);
+    BTree *bt = btree_open(p, MAIN_TABLE_NAME);
     uint32_t total = PAGE_MAX_CELL_COUNT + 1;
     insert_n_rows(bt, total);
 
@@ -346,7 +379,9 @@ TEST(test_scan_after_split_exact_ids) {
 
 TEST(test_all_keys_findable_after_multiple_splits) {
     Pager *p  = pager_open(_dbfile);
-    BTree *bt = btree_open(p);
+	btree_init(p);
+	catalog_page_create_table(p, MAIN_TABLE_NAME);
+    BTree *bt = btree_open(p, MAIN_TABLE_NAME);
     uint32_t n = (PAGE_MAX_CELL_COUNT + 1) * 2;
     insert_n_rows(bt, n);
 
@@ -361,7 +396,9 @@ TEST(test_all_keys_findable_after_multiple_splits) {
 
 TEST(test_scan_after_multiple_splits) {
     Pager *p  = pager_open(_dbfile);
-    BTree *bt = btree_open(p);
+	btree_init(p);
+	catalog_page_create_table(p, MAIN_TABLE_NAME);
+    BTree *bt = btree_open(p, MAIN_TABLE_NAME);
     uint32_t n = (PAGE_MAX_CELL_COUNT + 1) * 2;
     insert_n_rows(bt, n);
 
@@ -380,7 +417,9 @@ TEST(test_scan_after_multiple_splits) {
 
 TEST(test_internal_split_height) {
     Pager *p  = pager_open(_dbfile);
-    BTree *bt = btree_open(p);
+	btree_init(p);
+	catalog_page_create_table(p, MAIN_TABLE_NAME);
+    BTree *bt = btree_open(p, MAIN_TABLE_NAME);
     insert_n_rows(bt, STAGE7_N);
 
 	uint8_t height = btree_height(bt);
@@ -392,7 +431,9 @@ TEST(test_internal_split_height) {
 
 TEST(test_uniform_leaf_depth_after_internal_split) {
     Pager *p  = pager_open(_dbfile);
-    BTree *bt = btree_open(p);
+	btree_init(p);
+	catalog_page_create_table(p, MAIN_TABLE_NAME);
+    BTree *bt = btree_open(p, MAIN_TABLE_NAME);
     insert_n_rows(bt, STAGE7_N);
 
     uint32_t depth = leaf_depth(p, btree_get_root_page_num(bt), 1); // segfaulted here it seems
@@ -403,7 +444,9 @@ TEST(test_uniform_leaf_depth_after_internal_split) {
 
 TEST(test_all_keys_findable_after_internal_split) {
     Pager *p  = pager_open(_dbfile);
-    BTree *bt = btree_open(p);
+	btree_init(p);
+	catalog_page_create_table(p, MAIN_TABLE_NAME);
+    BTree *bt = btree_open(p, MAIN_TABLE_NAME);
     insert_n_rows(bt, STAGE7_N);
 
     Row out;
@@ -417,7 +460,9 @@ TEST(test_all_keys_findable_after_internal_split) {
 
 TEST(test_scan_after_internal_split) {
     Pager *p  = pager_open(_dbfile);
-    BTree *bt = btree_open(p);
+	btree_init(p);
+	catalog_page_create_table(p, MAIN_TABLE_NAME);
+    BTree *bt = btree_open(p, MAIN_TABLE_NAME);
     insert_n_rows(bt, STAGE7_N);
 
     Row *out = malloc(STAGE7_N * sizeof(Row));
@@ -434,7 +479,9 @@ TEST(test_scan_after_internal_split) {
 /* ── Stage 8: pure leaf deletions ───────────────────────────── */
 TEST(test_delete_no_underflow) {
     Pager *p  = pager_open(_dbfile);
-    BTree *bt = btree_open(p);
+	btree_init(p);
+	catalog_page_create_table(p, MAIN_TABLE_NAME);
+    BTree *bt = btree_open(p, MAIN_TABLE_NAME);
     // insert PAGE_MAX_CELL_COUNT rows
     insert_n_rows(bt, PAGE_MAX_CELL_COUNT);
     // delete the middle one (id = PAGE_MAX_CELL_COUNT / 2)
@@ -461,7 +508,9 @@ TEST(test_delete_no_underflow) {
 
 TEST(test_separator_key_update_on_max_delete) {
     Pager *p  = pager_open(_dbfile);
-    BTree *bt = btree_open(p);
+	btree_init(p);
+	catalog_page_create_table(p, MAIN_TABLE_NAME);
+    BTree *bt = btree_open(p, MAIN_TABLE_NAME);
     insert_n_rows(bt, PAGE_MAX_CELL_COUNT + 1);
     // left: 1–8, right: 9–15, separator: 8
 
@@ -488,7 +537,9 @@ TEST(test_separator_key_update_on_max_delete) {
 // (might not work for PMCC = 13 (odd) or some other number, hardcoded around that value)
 TEST(test_borrow_from_left) {
     Pager *p  = pager_open(_dbfile);
-    BTree *bt = btree_open(p);
+	btree_init(p);
+	catalog_page_create_table(p, MAIN_TABLE_NAME);
+    BTree *bt = btree_open(p, MAIN_TABLE_NAME);
     insert_n_rows(bt, PAGE_MAX_CELL_COUNT + 1);
 
     bool res = btree_delete(bt, 9);
@@ -515,7 +566,9 @@ TEST(test_borrow_from_left) {
 
 TEST(test_borrow_from_right) {
     Pager *p  = pager_open(_dbfile);
-    BTree *bt = btree_open(p);
+	btree_init(p);
+	catalog_page_create_table(p, MAIN_TABLE_NAME);
+    BTree *bt = btree_open(p, MAIN_TABLE_NAME);
     insert_n_rows(bt, PAGE_MAX_CELL_COUNT + 2);
 
     bool res1 = btree_delete(bt, 2); assert(res1);
@@ -548,7 +601,9 @@ TEST(test_borrow_from_right) {
 
 TEST(test_leaf_merge_root_collapse) {
     Pager *p  = pager_open(_dbfile);
-    BTree *bt = btree_open(p);
+	btree_init(p);
+	catalog_page_create_table(p, MAIN_TABLE_NAME);
+    BTree *bt = btree_open(p, MAIN_TABLE_NAME);
     insert_n_rows(bt, PAGE_MAX_CELL_COUNT + 1);  // 15
 
     bool r1 = btree_delete(bt, 9); assert(r1);  // triggers borrow
@@ -587,7 +642,9 @@ TEST(test_leaf_merge_root_collapse) {
 
 TEST(test_leaf_merge_no_root_collapse) {
     Pager *p  = pager_open(_dbfile);
-    BTree *bt = btree_open(p);
+	btree_init(p);
+	catalog_page_create_table(p, MAIN_TABLE_NAME);
+    BTree *bt = btree_open(p, MAIN_TABLE_NAME);
     insert_n_rows(bt, 23);
 
     Page *root = pager_get_page(p, btree_get_root_page_num(bt));
@@ -643,7 +700,9 @@ TEST(test_leaf_merge_no_root_collapse) {
  */
 TEST(test_internal_underflow_borrow) {
     Pager *p = pager_open(_dbfile);
-    BTree *bt = btree_open(p);
+	btree_init(p);
+	catalog_page_create_table(p, MAIN_TABLE_NAME);
+    BTree *bt = btree_open(p, MAIN_TABLE_NAME);
     insert_n_rows(bt, STAGE7_N);
     assert(btree_height(bt) == 3);
 
@@ -724,7 +783,9 @@ TEST(test_internal_underflow_borrow) {
  */
 TEST(test_internal_underflow_root_collapse) {
     Pager *p = pager_open(_dbfile);
-    BTree *bt = btree_open(p);
+	btree_init(p);
+	catalog_page_create_table(p, MAIN_TABLE_NAME);
+    BTree *bt = btree_open(p, MAIN_TABLE_NAME);
     insert_n_rows(bt, STAGE7_N);
 
     /* Both non-root internal nodes start at min (255 keys). */
@@ -783,7 +844,9 @@ TEST(test_persist_and_reload) {
 	// Session 1: insert
 	{
 		Pager* p = pager_open(_dbfile);
-		BTree* bt = btree_open(p);
+		btree_init(p);
+		catalog_page_create_table(p, MAIN_TABLE_NAME);
+		BTree* bt = btree_open(p, MAIN_TABLE_NAME);
 		insert_n_rows(bt, 10);
 		btree_close(bt);
 		pager_close(p);
@@ -791,7 +854,8 @@ TEST(test_persist_and_reload) {
 	// Session 2: reopen and scan
 	{
 		Pager* p = pager_open(_dbfile);
-		BTree* bt = btree_open(p);  // <-- problem here, think about it
+		// NOTE: no init, no create table!
+		BTree* bt = btree_open(p, MAIN_TABLE_NAME);
 		Row out[10];
 		uint32_t n = btree_scan(bt, out, 10);
 		assert(n == 10);
@@ -799,6 +863,135 @@ TEST(test_persist_and_reload) {
 		btree_close(bt);
 		pager_close(p);
 	}
+}
+
+
+/* Phase 2 Stage 9 - Multiple Tables */
+
+TEST(test_multiple_tables_isolation) {
+    remove(_dbfile);
+    Pager *p = pager_open(_dbfile);
+
+	btree_init(p);
+    catalog_page_create_table(p, "alpha");
+    catalog_page_create_table(p, "beta");
+    catalog_page_create_table(p, "gamma");
+
+    BTree *ta = btree_open(p, "alpha");
+    BTree *tb = btree_open(p, "beta");
+    BTree *tc = btree_open(p, "gamma");
+
+    assert(ta && tb && tc);
+
+    insert_n_rows(ta, 5);
+    insert_n_rows(tb, 3); // stuck here
+    insert_n_rows(tc, 8);
+
+    assert(_testuse_btree_scan_count(ta) == 5);
+    assert(_testuse_btree_scan_count(tb) == 3);
+    assert(_testuse_btree_scan_count(tc) == 8);
+
+	btree_close(ta);
+	btree_close(tb);
+	btree_close(tc);
+    pager_close(p);
+    remove(_dbfile);
+}
+
+TEST(test_multiple_tables_persist_and_reload) {
+    remove(_dbfile);
+    Pager *p = pager_open(_dbfile);
+
+	btree_init(p);
+    catalog_page_create_table(p, "alpha");
+    catalog_page_create_table(p, "beta");
+
+    BTree *ta = btree_open(p, "alpha");
+    BTree *tb = btree_open(p, "beta");
+    insert_n_rows(ta, 10);
+    insert_n_rows(tb, 7);
+
+    pager_close(p);
+
+    p  = pager_open(_dbfile);
+    ta = btree_open(p, "alpha");
+    tb = btree_open(p, "beta");
+
+    assert(ta && tb);
+    assert(_testuse_btree_scan_count(ta) == 10);
+    assert(_testuse_btree_scan_count(tb) == 7);
+
+	btree_close(ta);
+	btree_close(tb);
+    pager_close(p);
+    remove(_dbfile);
+}
+
+TEST(test_drop_table_isolation) {
+    remove(_dbfile);
+    Pager *p = pager_open(_dbfile);
+
+	btree_init(p);
+    catalog_page_create_table(p, "alpha");
+    catalog_page_create_table(p, "beta");
+    catalog_page_create_table(p, "gamma");
+
+    BTree *ta = btree_open(p, "alpha");
+    BTree *tb = btree_open(p, "beta");
+    BTree *tc = btree_open(p, "gamma");
+    insert_n_rows(ta, 4);
+    insert_n_rows(tb, 6);
+    insert_n_rows(tc, 2);
+
+    catalog_page_drop_table(p, "beta");
+
+    assert(btree_open(p, "beta") == NULL);
+    assert(_testuse_btree_scan_count(ta) == 4);
+    assert(_testuse_btree_scan_count(tc) == 2);
+
+	btree_close(ta);
+	btree_close(tb);
+	btree_close(tc);
+    pager_close(p);
+    remove(_dbfile);
+}
+
+TEST(test_drop_table_persist_and_reload) {
+    remove(_dbfile);
+    Pager *p = pager_open(_dbfile);
+
+	btree_init(p);
+    catalog_page_create_table(p, "alpha");
+    catalog_page_create_table(p, "beta");
+    BTree *ta = btree_open(p, "alpha");
+    BTree *tb = btree_open(p, "beta");
+    insert_n_rows(ta, 5);
+    insert_n_rows(tb, 5);
+
+    catalog_page_drop_table(p, "beta");
+    pager_close(p);
+
+    p  = pager_open(_dbfile);
+    ta = btree_open(p, "alpha");
+    assert(ta);
+    assert(btree_open(p, "beta") == NULL);
+    assert(_testuse_btree_scan_count(ta) == 5);
+
+	btree_close(ta);
+	btree_close(tb);
+    pager_close(p);
+    remove(_dbfile);
+}
+
+TEST(test_open_nonexistent_table) {
+    remove(_dbfile);
+    Pager *p = pager_open(_dbfile);
+	btree_init(p);
+
+    assert(btree_open(p, "ghost") == NULL);
+
+    pager_close(p);
+    remove(_dbfile);
 }
 
 
@@ -879,6 +1072,14 @@ int main(void) {
 
 	/* Phase 2 Stage 1 */
 	RUN(test_persist_and_reload);
+
+
+	/* Phase 2 Stage 9 */
+	RUN(test_multiple_tables_isolation);
+	RUN(test_multiple_tables_persist_and_reload);
+	RUN(test_drop_table_isolation);
+	RUN(test_drop_table_persist_and_reload);
+	RUN(test_open_nonexistent_table);
 
 
 	printf("\n%d / %d tests passed.\n\n", tests_passed, tests_run);
