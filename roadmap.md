@@ -29,11 +29,11 @@ Each stage introduces one new concept. Messy is fine; wrong is not.
 | 7 | Slotted Page Layout | deferred |
 | 8 | Schema Catalog | done |
 | 9 | Multiple Tables | done |
-| 10 | Cursor / Iterator API | not started |
+| 10 | Cursor / Iterator API | done |
 | 11 | SQL Tokenizer | not started |
 | 12 | SQL Parser | not started |
 | 13 | SQL Executor + REPL | not started |
-| 14 | Doubly-Linked Leaf Chain + Reverse Scan | not started |
+| 14 | Doubly-Linked Leaf Chain + Reverse Scan | done |
 | 15 | Page-Level Reader-Writer Latching | not started |
 
 ---
@@ -342,9 +342,9 @@ and `cursor_prev()` for reverse scan.
 cursor; lookup via `cursor_table_find`; delete via cursor; lookup again returns miss.
 All tests from the B+ tree project still pass, now going through the cursor API.
 
-**Status:** not started
+**Status:** done
 
-**Notes:**
+**Notes:** check commit body of 396e10e
 
 ---
 
@@ -422,9 +422,9 @@ REPL, output compared to expected strings.
 Add `prev_leaf_page_no` to the leaf node header. Update on every split and merge.
 Expose `cursor_prev()`. Test: reverse scan matches forward scan reversed.
 
-**Status:** not started
+**Status:** done
 
-**Notes:**
+**Notes:** check commit body of 396e10e
 
 ---
 
