@@ -511,19 +511,19 @@ TEST(test_separator_key_update_on_max_delete) {
 	btree_init(p);
 	catalog_page_create_table(p, MAIN_TABLE_NAME);
     BTree *bt = btree_open(p, MAIN_TABLE_NAME);
-    insert_n_rows(bt, PAGE_MAX_CELL_COUNT + 1);
-    // left: 1–8, right: 9–15, separator: 8
+    insert_n_rows(bt, PAGE_MAX_CELL_COUNT + 1); // NOTE: hardcoded value change here too. this corresponds to 13.
+    // left: 1–7, right: 8–13, separator: 7
 
-    bool res = btree_delete(bt, 8);
+    bool res = btree_delete(bt, 7);
     assert(res);
 
     Page *root = pager_get_page(p, btree_get_root_page_num(bt));
-    assert(internal_page_get_key(root, 0) == 7);
+    assert(internal_page_get_key(root, 0) == 6);
 
     Row out;
-    assert(!btree_lookup(bt, 8, &out));
+    assert(!btree_lookup(bt, 7, &out));
     for (uint32_t i = 1; i <= PAGE_MAX_CELL_COUNT + 1; i++) {
-        if (i == 8) continue;
+        if (i == 7) continue;
         assert(btree_lookup(bt, i, &out));
         assert(out.id == i);
     }
@@ -534,7 +534,8 @@ TEST(test_separator_key_update_on_max_delete) {
 
 /* ── Stage 9: leaf underflow right-left redistribution ──────── */
 // NOTE: Tests here hardcoded around PAGE_MAX_CELL_COUNT = 14
-// (might not work for PMCC = 13 (odd) or some other number, hardcoded around that value)
+// NOTE: "Previous leaf page pointer" addition change: changed above value to 12
+// (does NOT work for odd values, hardcoded around that value)
 TEST(test_borrow_from_left) {
     Pager *p  = pager_open(_dbfile);
 	btree_init(p);
@@ -553,15 +554,15 @@ TEST(test_borrow_from_left) {
         assert(out.id == i);
     }
     Page *root = pager_get_page(p, btree_get_root_page_num(bt));
-    assert(internal_page_get_key(root, 0) == 7);
+    assert(internal_page_get_key(root, 0) == 6);
 
     btree_close(bt); pager_close(p);
 }
 /*
- * with PMCC = 14 -> min = 7:
- * 15 triggers split into 8 and 7.
- * delete to make it 8 and 6.
- * that triggers a borrow-from-left to make it 7 and 7.
+ * with PMCC = 12 -> min = 6:
+ * 13 triggers split into 7 and 6.
+ * delete to make it 7 and 5.
+ * that triggers a borrow-from-left to make it 6 and 6.
  **/
 
 TEST(test_borrow_from_right) {
@@ -583,28 +584,28 @@ TEST(test_borrow_from_right) {
         assert(out.id == i);
     }
     Page *root = pager_get_page(p, btree_get_root_page_num(bt));
-    assert(internal_page_get_key(root, 0) == 9);
+    assert(internal_page_get_key(root, 0) == 8);
 
     btree_close(bt); pager_close(p);
 }
 /*
- * with PMCC = 14 -> min = 7:
- * 15 triggers split into 8 and 7.
- * make it 8 and 8.
- * then delete to make it 6 and 8.
- * that triggers a borrow-from-right to make it 7 and 7.
+ * with PMCC = 12 -> min = 6:
+ * 13 triggers split into 7 and 6.
+ * make it 7 and 7.
+ * then delete to make it 5 and 7.
+ * that triggers a borrow-from-right to make it 6 and 6.
  **/
 
 
 /* ── Stage 10: leaf merge ────────────────────────────────────── */
-// NOTE: Hardcoded around PAGE_MAX_CELL_COUNT = 14, min = 7.
+// NOTE: Hardcoded around PAGE_MAX_CELL_COUNT = 12, min = 6.
 
 TEST(test_leaf_merge_root_collapse) {
     Pager *p  = pager_open(_dbfile);
 	btree_init(p);
 	catalog_page_create_table(p, MAIN_TABLE_NAME);
     BTree *bt = btree_open(p, MAIN_TABLE_NAME);
-    insert_n_rows(bt, PAGE_MAX_CELL_COUNT + 1);  // 15
+    insert_n_rows(bt, PAGE_MAX_CELL_COUNT + 1);  // 13
 
     bool r1 = btree_delete(bt, 9); assert(r1);  // triggers borrow
     bool r2 = btree_delete(bt, 8); assert(r2);  // triggers merge
@@ -614,17 +615,17 @@ TEST(test_leaf_merge_root_collapse) {
     assert(page_get_node_type(root) == NODE_LEAF);
     assert(btree_height(bt) == 1);
 
-    // 13 rows remain: 1-7, 10-15
-    Row out[13];
-    uint32_t n = btree_scan(bt, out, 13);
-    assert(n == 13);
-    uint32_t expected[] = {1,2,3,4,5,6,7,10,11,12,13,14,15};
-    for (uint32_t i = 0; i < 13; i++) assert(out[i].id == expected[i]);
+    // 11 rows remain: 1-7, 10-13
+    Row out[11];
+    uint32_t n = btree_scan(bt, out, 11);
+    assert(n == 11);
+    uint32_t expected[] = {1,2,3,4,5,6,7,10,11,12,13};
+    for (uint32_t i = 0; i < 11; i++) assert(out[i].id == expected[i]);
 
     Row tmp;
     assert(!btree_lookup(bt, 8, &tmp));
     assert(!btree_lookup(bt, 9, &tmp));
-    for (uint32_t i = 0; i < 13; i++) {
+    for (uint32_t i = 0; i < 11; i++) {
         assert(btree_lookup(bt, expected[i], &tmp));
         assert(tmp.id == expected[i]);
     }
@@ -632,11 +633,11 @@ TEST(test_leaf_merge_root_collapse) {
     btree_close(bt); pager_close(p);
 }
 /*
- * 15 inserts → split: left=[1-8](8), right=[9-15](7), sep=8
- * delete 9  → right underflows to 6; left has 8 > min → borrow from left
- *             left=[1-7](7), right=[8,10-15](7), sep=7
- * delete 8  → right underflows to 6; left has exactly 7 = min → merge
- *             merged leaf=[1-7,10-15](13); parent (root) drops to 0 keys
+ * 13 inserts → split: left=[1-7](7), right=[8-13](6), sep=7
+ * delete 9  → right underflows to 5; left has 7 > min → borrow from left
+ *             left=[1-6](6), right=[7-8,10-13](6), sep=6
+ * delete 8  → right underflows to 5; left has exactly 6 = min → merge
+ *             merged leaf=[1-7,10-13](11); parent (root) drops to 0 keys
  *             → root collapse: merged leaf becomes new root
  */
 
@@ -645,30 +646,30 @@ TEST(test_leaf_merge_no_root_collapse) {
 	btree_init(p);
 	catalog_page_create_table(p, MAIN_TABLE_NAME);
     BTree *bt = btree_open(p, MAIN_TABLE_NAME);
-    insert_n_rows(bt, 23);
+    insert_n_rows(bt, 20);
 
     Page *root = pager_get_page(p, btree_get_root_page_num(bt));
     bool r1 = btree_delete(bt, 9);  assert(r1);
-    bool r2 = btree_delete(bt, 17); assert(r2);
+    bool r2 = btree_delete(bt, 16); assert(r2);
 
     // root is still internal, height still 2
     assert(page_get_node_type(root) == NODE_INTERNAL);
     assert(btree_height(bt) == 2);
     assert(internal_page_get_key_count(root) == 1);
 
-    // 21 rows remain: 1-8, 10-16, 18-23
-    Row *out = malloc(21 * sizeof(Row));
+    // 18 rows remain: 1-7; 8,10-15,17-20
+    Row *out = malloc(18 * sizeof(Row));
     assert(out != NULL);
-    uint32_t n = btree_scan(bt, out, 21);
-    assert(n == 21);
-    uint32_t expected[] = {1,2,3,4,5,6,7,8,10,11,12,13,14,15,16,18,19,20,21,22,23};
-    for (uint32_t i = 0; i < 21; i++) assert(out[i].id == expected[i]);
+    uint32_t n = btree_scan(bt, out, 18);
+    assert(n == 18);
+    uint32_t expected[] = {1,2,3,4,5,6,7, 8,10,11,12,13,14,15,17,18,19,20};
+    for (uint32_t i = 0; i < 18; i++) assert(out[i].id == expected[i]);
 
     Row tmp;
     assert(!btree_lookup(bt, 9,  &tmp));
-    assert(!btree_lookup(bt, 17, &tmp));
+    assert(!btree_lookup(bt, 16, &tmp));
 	Page* page_B = pager_get_page(p, internal_page_get_ptr(pager_get_page(p, btree_get_root_page_num(bt)), 1));
-    for (uint32_t i = 0; i < 21; i++) {
+    for (uint32_t i = 0; i < 18; i++) {
         assert(btree_lookup(bt, expected[i], &tmp));
         assert(tmp.id == expected[i]);
     }
@@ -680,12 +681,12 @@ TEST(test_leaf_merge_no_root_collapse) {
     btree_close(bt); pager_close(p);
 }
 /*
- * 23 inserts → 3 leaves: A=[1-8](8), B=[9-16](8), C=[17-23](7)
- *              root keys: [8, 16]
- * delete 9  → B=[10-16](7), no underflow, sep unchanged
- * delete 17 → C=[18-23](6), underflow; B has exactly 7 = min → merge C into B
- *             B=[10-16,18-23](13); root loses key[1]=16, ptr to C
- *             root: ptr0=A, key0=8, ptr1=B → 1 key, height still 2
+ * 20 inserts → 3 leaves: A=[1-7](7), B=[8-14](7), C=[15-20](6)
+ *              root keys: [7, 14]
+ * delete 9  → B=[8,10-14](6), no underflow, sep unchanged
+ * delete 16 → C=[15,17-20](5), underflow; B has exactly 6 = min → merge C into B
+ *             B=[8,10-15,17-20](11); root loses key[1]=15, ptr to C
+ *             root: ptr0=A, key0=7, ptr1=B → 1 key, height still 2
  */
 
 

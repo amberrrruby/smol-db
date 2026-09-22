@@ -16,7 +16,7 @@
 #define TABLE_MAX_PAGES 2048
 
 #define CELL_SIZE 291
-#define PAGE_MAX_CELL_COUNT 14
+#define PAGE_MAX_CELL_COUNT 12
 // 4096 - (1+4+8 + 4+4) / 291 = 14 R 1
 #define PAGE_MAX_KEY_COUNT 508
 // 4096 - (1+4+8 + 4) / 4 = 2x+1 => 2x+1 = 1019 R 3 => x = 509
@@ -65,6 +65,10 @@ void page_set_lsn(Page* page, uint64_t lsn);
 uint32_t leaf_page_get_cell_count(Page* page);
 void leaf_page_set_cell_count(Page* page, uint32_t n);
 void* leaf_page_get_cell(Page* page, uint32_t n);
+uint32_t leaf_page_get_next_page_num(Page* page);
+void leaf_page_set_next_page_num(Page* page, uint32_t next_page_num);
+uint32_t leaf_page_get_previous_page_num(Page* page);
+void leaf_page_set_previous_page_num(Page* page, uint32_t previous_page_num);
 
 uint32_t internal_page_get_key_count(Page* page);
 void internal_page_set_key_count(Page* page, uint32_t n);

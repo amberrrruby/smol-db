@@ -2,9 +2,9 @@
 
 A relational storage engine built from scratch in C11. Starts from the completed
 B+ tree implementation and extends it into a self-contained, embeddable database:
-disk-backed pages, a buffer pool with LRU eviction, WAL crash recovery, variable-length
-schema, and a SQL frontend. Built to understand what SQLite and PostgreSQL's storage
-layers actually do, not as a tutorial follow-along.
+disk-backed pages, a buffer pool with LRU eviction, WAL crash recovery, and a SQL
+frontend. Built to understand what SQLite and PostgreSQL's storage layers actually
+do, not as a tutorial follow-along.
 
 **Stack:** C11, no external dependencies. Test harness: assert-based C.
 **Reference:** CMU 15-445 curriculum (buffer pool, B+ tree, executors, concurrency);

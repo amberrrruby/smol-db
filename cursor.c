@@ -1,0 +1,189 @@
+#include "cursor.h"
+#include "btree.h"
+#include <stdlib.h>
+#include <stdio.h>
+
+struct Cursor {
+	BTree* btree;
+	uint32_t page_number;
+	uint32_t cell_index;
+	bool is_at_end;
+};
+
+// Error message utils
+// have to copy over for now... sort this out sooner or later
+static void fatal(const char* msg) {
+	fprintf(stderr, "fatal: %s\n", msg);
+	exit(EXIT_FAILURE);
+}
+
+Cursor* cursor_table_start(BTree* btree) {
+	Pager* pager = btree_get_pager(btree);
+	uint32_t page_number = btree_get_root_page_num(btree);
+	Page* page = pager_get_page(pager, page_number);
+	while (page_get_node_type(page) == NODE_INTERNAL) {
+		page_number = internal_page_get_ptr(page, 0);
+		page = pager_get_page(pager, page_number);
+	}
+	Cursor* c = malloc(sizeof(Cursor));
+	if (c == NULL) { fatal("[cursor] malloc failed allocating cursor"); }
+
+	*c = (Cursor) {
+		btree,
+		page_number,
+		0,
+		leaf_page_get_cell_count(page) == 0
+	};
+	return c;
+}
+
+Cursor* cursor_table_find(BTree* btree, uint32_t key) {
+	// Copied over from btree.c: btree_lookup
+	uint32_t current_page_number = btree_get_root_page_num(btree);
+	Page* current_page = pager_get_page(btree_get_pager(btree), current_page_number);
+	while (page_get_node_type(current_page) == NODE_INTERNAL) {
+		// Binary search routine - exclusive bounds.
+		uint32_t left = 0;
+		uint32_t right = internal_page_get_key_count(current_page);
+
+		while (left < right) {
+			uint32_t mid = left + ((right - left) >> 1);
+			uint32_t curr = internal_page_get_key(current_page, mid);
+			if (curr < key) { left = mid + 1; }
+			else { right = mid; }
+		}
+		current_page_number = internal_page_get_ptr(current_page, right);
+		current_page = pager_get_page(btree_get_pager(btree), current_page_number);
+	}
+	
+	// We've made it to the leaf page.
+	// Binary search routine - exclusive bounds.
+	uint32_t current_page_cell_count = leaf_page_get_cell_count(current_page);
+	uint32_t left = 0;
+	uint32_t right = current_page_cell_count;
+
+	while (left < right) {
+		uint32_t mid = left + ((right - left) >> 1);
+		Row* cell_ptr = leaf_page_get_cell(current_page, mid);
+		uint32_t curr = cell_ptr->id;
+		if (curr < key) { left = mid + 1; }
+		else { right = mid; }
+	}
+	Cursor* c = malloc(sizeof(Cursor));
+	if (c == NULL) { fatal("[cursor] malloc failed allocating cursor"); }
+	*c = (Cursor) {
+		btree,
+		current_page_number,
+		left,
+		!(left < current_page_cell_count && ((Row*) leaf_page_get_cell(current_page, left))->id == key)
+	};
+	return c;
+}
+
+Row* cursor_get_row(Cursor* cursor) {
+	Page* page = pager_get_page(btree_get_pager(cursor->btree), cursor->page_number);
+	return leaf_page_get_cell(page, cursor->cell_index);
+}
+
+void cursor_advance(Cursor* cursor) {
+	if (cursor->is_at_end) { fprintf(stderr, "[WARN?] tried to advance the cursor while it's already at .end(). Did a no-op, returned.\n"); return; }
+	cursor->cell_index++;
+	Page* page = pager_get_page(btree_get_pager(cursor->btree), cursor->page_number);
+	if (cursor->cell_index >= leaf_page_get_cell_count(page)) {
+		// Cursor should go to the next page.
+		uint32_t next_page_number = leaf_page_get_next_page_num(page);
+		if (next_page_number == PAGER_SENTINEL) {
+			cursor->is_at_end = true;
+		} else {
+			cursor->page_number = next_page_number;
+			cursor->cell_index = 0;
+		}
+	}
+}
+
+void cursor_previous(Cursor* cursor) {
+	Pager* pager = btree_get_pager(cursor->btree);
+	uint32_t page_number = cursor->page_number;
+	Page* page = pager_get_page(pager, page_number);
+	if (cursor->is_at_end) {
+		// There's no guarantee that the cursor got to .end() and has always touched the last element (aka one before .end()). For example something like `find` would jump around.
+		// So we have to descend the tree and revalidate.
+		page_number = btree_get_root_page_num(cursor->btree);
+		page = pager_get_page(pager, page_number);
+		while (page_get_node_type(page) == NODE_INTERNAL) {
+			page_number = internal_page_get_ptr(
+				page,
+				internal_page_get_key_count(page) // #"ptr" = #"key" + 1
+			);
+			page = pager_get_page(pager, page_number);
+		}
+		cursor->page_number = page_number;
+		cursor->cell_index = leaf_page_get_cell_count(page) - 1;
+		cursor->is_at_end = false;
+	} else if (cursor->cell_index == 0) {
+		// check if it's the left most row
+		// throw(?) if it is.
+		uint32_t previous_page_number = leaf_page_get_previous_page_num(page);
+		if (previous_page_number == PAGER_SENTINEL) {
+			fprintf(stderr, "[WARN?] tried to previous the cursor while it's already at .begin(). Did a no-op, returned.\n");
+			return;
+		}
+		// now we guarantee there's always a previous page
+		cursor->page_number = previous_page_number;
+		cursor->cell_index = leaf_page_get_cell_count(
+			pager_get_page(pager, previous_page_number)
+		) - 1;
+	} else {
+		cursor->cell_index--;
+	}
+}
+
+bool cursor_at_end(Cursor* cursor) {
+	return cursor->is_at_end;
+}
+
+void cursor_insert(Cursor* cursor, Row* row) {
+	uint32_t previous_key = cursor_get_row(cursor)->id;
+	btree_insert(cursor->btree, row);
+	Cursor* new_cursor = cursor_table_find(cursor->btree, previous_key);
+	cursor->page_number = new_cursor->page_number;
+	cursor->cell_index = new_cursor->cell_index;
+	cursor->is_at_end = new_cursor->is_at_end;
+	cursor_close(new_cursor);
+}
+
+void cursor_delete(Cursor* cursor) {
+	if (cursor->is_at_end) {
+		fatal("[cursor] tried to delete a row while cursor is one past the last row");
+	}
+	Cursor* copy = malloc(sizeof(Cursor));
+	if (copy == NULL) { fatal("[cursor] malloc failed allocating cursor"); }
+	copy->btree = cursor->btree;
+	copy->page_number = cursor->page_number;
+	copy->cell_index = cursor->cell_index;
+	copy->is_at_end = cursor->is_at_end;
+	cursor_advance(copy);
+	bool has_next = !copy->is_at_end;
+	uint32_t next_key = has_next ? cursor_get_row(copy)->id : 0;
+	cursor_close(copy);
+
+	if (!btree_delete(cursor->btree, cursor_get_row(cursor)->id)) {
+		fatal("[cursor] deletion failed");
+	}
+
+	if (!has_next) {
+		cursor->is_at_end = true;
+	} else {
+		Cursor* next_cursor = cursor_table_find(cursor->btree, next_key);
+		cursor->page_number = next_cursor->page_number;
+		cursor->cell_index = next_cursor->cell_index;
+		cursor->is_at_end = next_cursor->is_at_end;
+		cursor_close(next_cursor);
+	}
+}
+
+void cursor_close(Cursor* cursor) {
+	free(cursor);
+}
+
+BTree* cursor_get_btree(Cursor* cursor) { return cursor->btree; }

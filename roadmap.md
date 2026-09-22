@@ -28,7 +28,7 @@ Each stage introduces one new concept. Messy is fine; wrong is not.
 | 6 | Page Free List | done |
 | 7 | Slotted Page Layout | deferred |
 | 8 | Schema Catalog | done |
-| 9 | Multiple Tables | not started |
+| 9 | Multiple Tables | done |
 | 10 | Cursor / Iterator API | not started |
 | 11 | SQL Tokenizer | not started |
 | 12 | SQL Parser | not started |
@@ -310,7 +310,7 @@ trees per table; the buffer pool is shared across all tables.
 **Checkpoint:** Create 3 tables. Insert rows into each. Scan each table — rows are
 correctly isolated. Drop one table; the other two are unaffected.
 
-**Status:** not started
+**Status:** done
 
 **Notes:**
 

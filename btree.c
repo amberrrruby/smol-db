@@ -41,9 +41,13 @@ enum {
 		LEAF_NUM_CELLS_OFFSET +
 		LEAF_NUM_CELLS_SIZE,
 	LEAF_NEXT_PAGE_SIZE = sizeof(uint32_t),
-	LEAF_HEADER_SIZE =
+	LEAF_PREVIOUS_PAGE_OFFSET =
 		LEAF_NEXT_PAGE_OFFSET +
-		LEAF_NEXT_PAGE_SIZE
+		LEAF_NEXT_PAGE_SIZE,
+	LEAF_PREVIOUS_PAGE_SIZE = sizeof(uint32_t),
+	LEAF_HEADER_SIZE =
+		LEAF_PREVIOUS_PAGE_OFFSET +
+		LEAF_PREVIOUS_PAGE_SIZE
 };
 
 // row data
@@ -131,6 +135,14 @@ uint32_t leaf_page_get_next_page_num(Page* page) {
 
 void leaf_page_set_next_page_num(Page* page, uint32_t next_page_num) {
 	*(uint32_t*) (page + LEAF_NEXT_PAGE_OFFSET) = next_page_num;
+}
+
+uint32_t leaf_page_get_previous_page_num(Page* page) {
+	return *(uint32_t*)(page + LEAF_PREVIOUS_PAGE_OFFSET);
+}
+
+void leaf_page_set_previous_page_num(Page* page, uint32_t previous_page_num) {
+	*(uint32_t*) (page + LEAF_PREVIOUS_PAGE_OFFSET) = previous_page_num;
 }
 
 void* leaf_page_get_cell(Page* page, uint32_t n) {
@@ -301,6 +313,7 @@ void catalog_page_create_table(Pager* pager, const char* name) {
 	page_set_node_type(new_root_page, NODE_LEAF);
 	page_set_parent(new_root_page, PAGER_SENTINEL);
 	leaf_page_set_next_page_num(new_root_page, PAGER_SENTINEL);
+	leaf_page_set_previous_page_num(new_root_page, PAGER_SENTINEL);
 
 	memset(&entry, 0, sizeof(entry));
 	strncpy(entry.name, name, 64);
@@ -1050,6 +1063,8 @@ void leaf_split_and_insert(BTree* btr, Page* page, uint32_t page_number, Row* ro
 
 	// Capture old "next leaf" pointer
 	uint32_t old_page_next_page_num = leaf_page_get_next_page_num(page);
+	// Capture old "pref leaf" pointer
+	uint32_t old_page_previous_page_num = leaf_page_get_previous_page_num(page);
 	uint32_t parent_page_num = page_get_parent_page_num(page);
 
 	// - set parents
@@ -1108,27 +1123,35 @@ void leaf_split_and_insert(BTree* btr, Page* page, uint32_t page_number, Row* ro
 		// (The two remaining is dealt with below)
 		internal_page_set_ptr(parent_page, left, left_leaf_page_num);
 
-		// fixing pointers: find who points to the original "being-split" page, fix its next-page-ptr.
-		Page* previous_page = pager_get_page(pgr, btr->root_page_num);
-		uint32_t previous_page_num = btr->root_page_num; // captured since lsn needs it
-		while (page_get_node_type(previous_page) == NODE_INTERNAL) {
-			previous_page_num = internal_page_get_ptr(previous_page, 0);
-			previous_page = pager_get_page(pgr, previous_page_num);
-		} // go to the very left leaf page (go DOWN the tree)
-		while (leaf_page_get_next_page_num(previous_page) != page_number) {
-			previous_page_num = leaf_page_get_next_page_num(previous_page);
-			previous_page = pager_get_page(pgr, previous_page_num);
-		} // go to THE spot (go RIGHT across the linked list)
-		
-		// WAL: WRITE STARTS HERE (PREVIOUS PAGE OF SPLITTED LEAF PAGE)
-		leaf_page_set_next_page_num(previous_page, left_leaf_page_num);
-		// WAL: WRITE ENDS HERE (PREVIOUS PAGE OF SPLITTED LEAF PAGE)
-		uint64_t previous_page_lsn = wal_begin_write(
-			previous_page_num,
-			page_get_lsn(previous_page),
-			previous_page
-		);
-		page_set_lsn(previous_page, previous_page_lsn);
+		// fixing pointers: who has next ptr pointing to the original "being-split" page, fix its next-page-ptr.
+		uint32_t previous_page_num = leaf_page_get_previous_page_num(page);
+		if (previous_page_num != PAGER_SENTINEL) { // if there exists a previous page:
+			Page* previous_page = pager_get_page(pgr, previous_page_num);
+			// WAL: WRITE STARTS HERE (PREVIOUS PAGE OF SPLITTED LEAF PAGE)
+			leaf_page_set_next_page_num(previous_page, left_leaf_page_num);
+			// WAL: WRITE ENDS HERE (PREVIOUS PAGE OF SPLITTED LEAF PAGE)
+			uint64_t previous_page_lsn = wal_begin_write(
+				previous_page_num,
+				page_get_lsn(previous_page),
+				previous_page
+			);
+			page_set_lsn(previous_page, previous_page_lsn);
+		}
+
+		// fixing pointers: who has prev ptr pointing to the original "being-split" page, fix its prev-page-ptr.
+		uint32_t next_page_num = leaf_page_get_next_page_num(page);
+		if (next_page_num != PAGER_SENTINEL) { // if there exists a next page:
+			Page* next_page = pager_get_page(pgr, next_page_num);
+			// WAL: WRITE STARTS HERE (NEXT PAGE OF SPLITTED LEAF PAGE)
+			leaf_page_set_previous_page_num(next_page, right_leaf_page_num);
+			// WAL: WRITE ENDS HERE (NEXT PAGE OF SPLITTED LEAF PAGE)
+			uint64_t next_page_lsn = wal_begin_write(
+				next_page_num,
+				page_get_lsn(next_page),
+				next_page
+			);
+			page_set_lsn(next_page, next_page_lsn);
+		}
 
 		if (parent_page_key_count == PAGE_MAX_KEY_COUNT) {
 			internal_split_and_insert(btr, parent_page, parent_page_num, tmp[mid].id, right_leaf_page_num, true);
@@ -1193,6 +1216,8 @@ void leaf_split_and_insert(BTree* btr, Page* page, uint32_t page_number, Row* ro
 	// - set pointers
 	leaf_page_set_next_page_num(left_leaf_page, right_leaf_page_num);
 	leaf_page_set_next_page_num(right_leaf_page, old_page_next_page_num);
+	leaf_page_set_previous_page_num(left_leaf_page, old_page_previous_page_num);
+	leaf_page_set_previous_page_num(right_leaf_page, left_leaf_page_num);
 
 	// WAL: WRITE ENDS HERE (LEFT, RIGHT PAGES)
 	uint64_t left_leaf_page_lsn = wal_begin_write(
@@ -1699,10 +1724,27 @@ bool btree_delete(BTree* bt, uint32_t key) {
 			// current_page.set_cell_count = CPCC + RPCC
 			leaf_page_set_cell_count(current_page, page_cell_count - 1 + right_page_cell_count);
 			// current_page.next_page_num = right_page.next_page_num
+			uint32_t next_page_of_right_page_number = leaf_page_get_next_page_num(right_page);
 			leaf_page_set_next_page_num(
 				current_page,
-				leaf_page_get_next_page_num(right_page)
+				next_page_of_right_page_number
 			);
+			if (next_page_of_right_page_number != PAGER_SENTINEL) {
+				// next_page_of_right_page.prev_page_num = current_page_num
+				Page* next_page_of_right_page = pager_get_page(bt->pager, next_page_of_right_page_number);
+				// WAL: WRITE STARTS HERE (NEXT PAGE OF RIGHT PAGE)
+				leaf_page_set_previous_page_num(
+					next_page_of_right_page,
+					current_page_number
+				);
+				// WAL: WRITE ENDS HERE (NEXT PAGE OF RIGHT PAGE)
+				uint64_t next_page_of_right_page_lsn = wal_begin_write(
+					next_page_of_right_page_number,
+					page_get_lsn(next_page_of_right_page),
+					next_page_of_right_page
+				);
+				page_set_lsn(next_page_of_right_page, next_page_of_right_page_lsn);
+			}
 
 			// (deal with parent now)
 			// (parent_page.get_key_count()) PPKC
@@ -1780,19 +1822,11 @@ bool btree_delete(BTree* bt, uint32_t key) {
 			leaf_page_set_cell_count(current_page, page_cell_count - 1 + left_page_cell_count);
 
 			// page_before_left_page.next_page_num = current_page
-			// NOTE: fine for doubly linked list setup, so I guess I'll suffer now for forgetting that and merging rightwards instead of left lol
-			Page* page_before_left_page = pager_get_page(bt->pager, bt->root_page_num);
-			while (page_get_node_type(page_before_left_page) == NODE_INTERNAL) {
-				page_before_left_page = pager_get_page(bt->pager, internal_page_get_ptr(page_before_left_page, 0));
-			} // go to the very left leaf page (go DOWN the tree)
-			// If, after downward descent, the page is the left page, we do nothing.
-			if (leaf_page_get_next_page_num(page_before_left_page) != current_page_number) {
-				uint32_t page_before_left_page_num = leaf_page_get_next_page_num(page_before_left_page);
-				while (leaf_page_get_next_page_num(page_before_left_page) != left_page_page_number) {
-					page_before_left_page_num = leaf_page_get_next_page_num(page_before_left_page);
-					page_before_left_page = pager_get_page(bt->pager, page_before_left_page_num);
-				} // go to THE spot (go RIGHT across the linked list)
 
+			uint32_t page_before_left_page_num = leaf_page_get_previous_page_num(left_page);
+			if (page_before_left_page_num != PAGER_SENTINEL) {
+				// page_before_left_page.next_page_num = current_page_num
+				Page* page_before_left_page = pager_get_page(bt->pager, page_before_left_page_num);
 				// WAL: WRITE STARTS HERE (PAGE BEFORE LEFT PAGE)
 				leaf_page_set_next_page_num(
 					page_before_left_page,
@@ -1806,6 +1840,9 @@ bool btree_delete(BTree* bt, uint32_t key) {
 				);
 				page_set_lsn(page_before_left_page, page_before_left_page_lsn);
 			}
+
+			// current_page.prev_page_num = page_before_left_page_num
+			leaf_page_set_previous_page_num(current_page, page_before_left_page_num);
 
 			// (deal with parent now)
 			// (parent_page.get_key_count()) PPKC
