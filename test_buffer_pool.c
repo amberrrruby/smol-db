@@ -1,6 +1,6 @@
 // test_buffer_pool.c
 // Standalone buffer pool tests — no btree integration.
-// Compile: gcc -Wall -Wextra -o test_bp test_buffer_pool.c buffer_pool.c pager.c
+// Compile: gcc -Wall -Wextra -o test_buffer_pool.exe test_buffer_pool.c buffer_pool.c pager.c
 
 #define _POSIX_C_SOURCE 200809L
 #include <assert.h>

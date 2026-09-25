@@ -170,7 +170,7 @@ static void test_checksum_detects_corruption(void) {
     printf("PASS test_checksum_detects_corruption\n");
 }
 
-// gcc -Wall -Wextra -Wpedantic -std=c11 crc32.c wal.c test_wal.c -o test_wal
+// gcc -Wall -Wextra -Wpedantic -std=c11 crc32.c wal.c test_wal.c -o test_wal.exe
 int main(void) {
     crc32_init();
     test_open_close();

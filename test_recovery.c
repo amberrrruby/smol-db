@@ -1,5 +1,5 @@
 // test/test_recovery.c
-// !gcc -std=c11 -Wall -Wextra -g test_recovery.c btree.c wal.c crc32.c -o test_recovery
+// !gcc -std=c11 -Wall -Wextra -g test_recovery.c btree.c wal.c crc32.c -o test_recovery.exe
 #define _POSIX_C_SOURCE 200809L
 #include <assert.h>
 #include <stdio.h>
@@ -13,7 +13,17 @@
 
 #define DB_PATH  "test_recovery.db"
 #define WAL_PATH "test_recovery.db.wal"
-#define MAIN_TABLE_NAME "Main"
+
+static const TableDefinition table_def = {
+	"Main",
+	3,
+	{
+		{"id",    COL_INTEGER, 0,   0},
+		{"name",  COL_VARCHAR, 32,  0},
+		{"email", COL_VARCHAR, 251, 0},
+	},
+};
+static const TableDefinition* MAIN_TABLE_DEFINITION = &table_def;
 
 static void clean_slate(void) {
 	unlink(DB_PATH);
@@ -30,21 +40,24 @@ static void run_trial(int kill_after, int total_rows) {
 		// child: open and insert rows until killed
 		Pager* pgr = pager_open(DB_PATH);
 		btree_init(pgr);
-		catalog_page_create_table(pgr, MAIN_TABLE_NAME);
-		BTree* btr = btree_open(pgr, MAIN_TABLE_NAME);
+		BTree* btr = table_create(pgr, MAIN_TABLE_DEFINITION);
 
 		for (int i = 0; i < total_rows; i++) {
-			Row row = { .id = (uint32_t)i };
-			snprintf(row.username, sizeof(row.username), "user%d", i);
-			snprintf(row.email,    sizeof(row.email),    "user%d@test.com", i);
-			btree_insert(btr, &row);
+			uint8_t r[CELL_SIZE];
+			Value vals[MAX_COLS];
+			memset(vals, 0, sizeof(vals));
+			vals[0].as_integer = i;
+			snprintf(vals[1].as_string, 32, "user%u", i);
+			snprintf(vals[2].as_string, 251, "user%u@example.com", i);
+			serialize_row(btree_get_table_definition(btr), vals, r);
+			btree_insert(btr, r);
 
 			if (i == kill_after) {
 				raise(SIGKILL);
 			}
 		}
 
-		btree_close(btr);
+		table_close(btr);
 		pager_close(pgr);
 		_exit(0);
 	}
@@ -56,20 +69,20 @@ static void run_trial(int kill_after, int total_rows) {
 
 	// reopen — pager_open calls wal_recover internally
 	Pager* pgr = pager_open(DB_PATH);
-	BTree* btr = btree_open(pgr, MAIN_TABLE_NAME);
+	BTree* btr = table_open(pgr, MAIN_TABLE_DEFINITION);
 
 	// all rows up to and including kill_after must be present
 	for (int i = 0; i <= kill_after; i++) {
-		Row out;
-		bool found = btree_lookup(btr, (uint32_t)i, &out);
+		uint8_t out[CELL_SIZE];
+		bool found = btree_lookup(btr, (IdType) i, &out);
 		if (!found) {
 			fprintf(stderr, "FAIL trial kill_after=%d: row %d missing\n", kill_after, i);
 			assert(false);
 		}
-		assert(out.id == (uint32_t)i);
+		assert(*(IdType*) out == i);
 	}
 
-	btree_close(btr);
+	table_drop(btr);
 	pager_close(pgr);
 }
 

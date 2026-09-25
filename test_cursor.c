@@ -7,33 +7,45 @@
 
 #define TEST_DB_PATH "test_cursor.db"
 #define TEST_WAL_PATH "test_cursor.db.wal"
-#define TEST_DB_NAME "Test"
+
+static const TableDefinition table_def = {
+	"Main",
+	3,
+	{
+		{"id",    COL_INTEGER, 0,   0},
+		{"name",  COL_VARCHAR, 32,  0},
+		{"email", COL_VARCHAR, 251, 0},
+	},
+};
+static const TableDefinition* MAIN_TABLE_DEFINITION = &table_def;
 
 /* ── helpers ── */
 
 static BTree* fresh_tree(void) {
     remove(TEST_DB_PATH);
     remove(TEST_WAL_PATH);
-    Pager* pager = pager_open(TEST_DB_PATH);
-    btree_init(pager);
-    catalog_page_create_table(pager, TEST_DB_NAME);
-    return btree_open(pager, TEST_DB_NAME);
+    Pager* pgr = pager_open(TEST_DB_PATH);
+	btree_init(pgr);
+    return table_create(pgr, MAIN_TABLE_DEFINITION);
 }
 
 static void cleanup(Cursor* c) {
-    BTree* bt   = cursor_get_btree(c);
+    BTree* bt    = cursor_get_btree(c);
     Pager* pager = btree_get_pager(bt);
     cursor_close(c);
-    btree_close(bt);
+    table_drop(bt);
     pager_close(pager);
 }
 
-static void insert_row(BTree* bt, uint32_t id) {
-    Row r = {0};
-    r.id = id;
-    snprintf(r.username, sizeof(r.username), "user%u", id);
-    snprintf(r.email,    sizeof(r.email),    "user%u@test.com", id);
-    btree_insert(bt, &r);
+static void insert_row(BTree* bt, uint32_t i) {
+	static uint8_t r[CELL_SIZE];
+	Value vals[MAX_COLS];
+	memset(vals, 0, sizeof(vals));
+	vals[0].as_integer = i;
+	snprintf(vals[1].as_string, 32, "user%u", i);
+	snprintf(vals[2].as_string, 251, "user%u@example.com", i);
+	serialize_row(btree_get_table_definition(bt), vals, r);
+    btree_insert(bt, r);
 }
 
 /* ── tests ── */
@@ -49,14 +61,14 @@ static void test_forward_scan_empty(void) {
 static void test_forward_scan_order(void) {
     BTree* bt = fresh_tree();
     /* insert out of order */
-    uint32_t keys[] = {5, 2, 8, 1, 9, 3, 7, 4, 6};
+    IdType keys[] = {5, 2, 8, 1, 9, 3, 7, 4, 6};
     for (int i = 0; i < 9; i++) insert_row(bt, keys[i]);
 
-    uint32_t prev = 0;
+    IdType prev = 0;
     int count = 0;
     Cursor* c = cursor_table_start(bt);
     while (!cursor_at_end(c)) {
-        uint32_t id = cursor_get_row(c)->id;
+        IdType id = *(IdType*) cursor_get_row(c);
         assert(id > prev);   /* strictly ascending */
         prev = id;
         count++;
@@ -71,11 +83,11 @@ static void test_forward_equals_reverse(void) {
     BTree* bt = fresh_tree();
     for (uint32_t i = 1; i <= 50; i++) insert_row(bt, i);
 
-    uint32_t fwd[50], rev[50];
+    IdType fwd[50], rev[50];
     int fi = 0, ri = 0;
 
     Cursor* c = cursor_table_start(bt);
-    while (!cursor_at_end(c)) { fwd[fi++] = cursor_get_row(c)->id; cursor_advance(c); }
+    while (!cursor_at_end(c)) { fwd[fi++] = *(IdType*) cursor_get_row(c); cursor_advance(c); }
     cursor_close(c);
 
     /* start reverse from end: advance to end, then step back */
@@ -84,7 +96,7 @@ static void test_forward_equals_reverse(void) {
     /* now at end — cursor_previous descends to rightmost */
     for (int i = 0; i < 50; i++) {
         cursor_previous(c);
-        rev[ri++] = cursor_get_row(c)->id;
+        rev[ri++] = *(IdType*) cursor_get_row(c);
     }
     cleanup(c);
 
@@ -99,14 +111,14 @@ static void test_find_hit(void) {
 
     Cursor* c = cursor_table_find(bt, 13);
     assert(!cursor_at_end(c));
-    assert(cursor_get_row(c)->id == 13);
+    assert(*(IdType*) cursor_get_row(c) == 13);
     cleanup(c);
     printf("PASS: find_hit\n");
 }
 
 static void test_find_miss(void) {
     BTree* bt = fresh_tree();
-    uint32_t keys[] = {1, 3, 5, 7, 9};
+    IdType keys[] = {1, 3, 5, 7, 9};
     for (int i = 0; i < 5; i++) insert_row(bt, keys[i]);
 
     Cursor* c = cursor_table_find(bt, 4);
@@ -129,7 +141,7 @@ static void test_find_miss_then_prev(void) {
     assert(cursor_at_end(c));
     cursor_previous(c);
     assert(!cursor_at_end(c));
-    assert(cursor_get_row(c)->id == 10);
+    assert(*(IdType*) cursor_get_row(c) == 10);
     cleanup(c);
     printf("PASS: find_miss_then_prev\n");
 }
@@ -139,16 +151,20 @@ static void test_cursor_insert_revalidates(void) {
     for (uint32_t i = 1; i <= 5; i++) insert_row(bt, i);
 
     Cursor* c = cursor_table_find(bt, 3);
-    assert(cursor_get_row(c)->id == 3);
+    assert(*(IdType*) cursor_get_row(c) == 3);
 
-    Row r = {.id = 99};
-    snprintf(r.username, sizeof(r.username), "user99");
-    snprintf(r.email,    sizeof(r.email),    "user99@test.com");
-    cursor_insert(c, &r);
+	static uint8_t r[CELL_SIZE];
+	Value vals[MAX_COLS];
+	memset(vals, 0, sizeof(vals));
+	vals[0].as_integer = 99;
+	snprintf(vals[1].as_string, 32, "user99");
+	snprintf(vals[2].as_string, 251, "user99@test.com");
+	serialize_row(btree_get_table_definition(bt), vals, r);
+    cursor_insert(c, r);
 
     /* cursor should still be on key 3, not on 99 */
     assert(!cursor_at_end(c));
-    assert(cursor_get_row(c)->id == 3);
+    assert(*(IdType*) cursor_get_row(c) == 3);
     cleanup(c);
     printf("PASS: cursor_insert_revalidates\n");
 }
@@ -158,11 +174,11 @@ static void test_cursor_delete_advances(void) {
     for (uint32_t i = 1; i <= 5; i++) insert_row(bt, i);
 
     Cursor* c = cursor_table_find(bt, 3);
-    assert(cursor_get_row(c)->id == 3);
+    assert(*(IdType*) cursor_get_row(c) == 3);
     cursor_delete(c);
     /* cursor should now sit on key 4 */
     assert(!cursor_at_end(c));
-    assert(cursor_get_row(c)->id == 4);
+    assert(*(IdType*) cursor_get_row(c) == 4);
     cleanup(c);
     printf("PASS: cursor_delete_advances\n");
 }
@@ -200,15 +216,15 @@ static void test_prev_at_start_is_noop(void) {
     insert_row(bt, 42);
 
     Cursor* c = cursor_table_start(bt);
-    assert(cursor_get_row(c)->id == 42);
+    assert(*(IdType*) cursor_get_row(c) == 42);
     cursor_previous(c);   /* should be a no-op */
-    assert(cursor_get_row(c)->id == 42);
+    assert(*(IdType*) cursor_get_row(c) == 42);
     cleanup(c);
     printf("PASS: prev_at_start_is_noop\n");
 }
 
 /* ── main ── */
-// !gcc -std=c11 -Wall -Wextra -g test_cursor.c cursor.c btree.c wal.c crc32.c -o test_cursor
+// !gcc -std=c11 -Wall -Wextra -g test_cursor.c cursor.c btree.c wal.c crc32.c -o test_cursor.exe
 
 int main(void) {
     test_forward_scan_empty();

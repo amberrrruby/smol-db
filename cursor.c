@@ -37,7 +37,7 @@ Cursor* cursor_table_start(BTree* btree) {
 	return c;
 }
 
-Cursor* cursor_table_find(BTree* btree, uint32_t key) {
+Cursor* cursor_table_find(BTree* btree, IdType key) {
 	// Copied over from btree.c: btree_lookup
 	uint32_t current_page_number = btree_get_root_page_num(btree);
 	Page* current_page = pager_get_page(btree_get_pager(btree), current_page_number);
@@ -48,7 +48,7 @@ Cursor* cursor_table_find(BTree* btree, uint32_t key) {
 
 		while (left < right) {
 			uint32_t mid = left + ((right - left) >> 1);
-			uint32_t curr = internal_page_get_key(current_page, mid);
+			IdType curr = internal_page_get_key(current_page, mid);
 			if (curr < key) { left = mid + 1; }
 			else { right = mid; }
 		}
@@ -64,8 +64,8 @@ Cursor* cursor_table_find(BTree* btree, uint32_t key) {
 
 	while (left < right) {
 		uint32_t mid = left + ((right - left) >> 1);
-		Row* cell_ptr = leaf_page_get_cell(current_page, mid);
-		uint32_t curr = cell_ptr->id;
+		void* cell_ptr = leaf_page_get_cell(current_page, mid);
+		IdType curr = *(IdType*) cell_ptr;
 		if (curr < key) { left = mid + 1; }
 		else { right = mid; }
 	}
@@ -75,12 +75,12 @@ Cursor* cursor_table_find(BTree* btree, uint32_t key) {
 		btree,
 		current_page_number,
 		left,
-		!(left < current_page_cell_count && ((Row*) leaf_page_get_cell(current_page, left))->id == key)
+		!(left < current_page_cell_count && (*(IdType*) leaf_page_get_cell(current_page, left)) == key)
 	};
 	return c;
 }
 
-Row* cursor_get_row(Cursor* cursor) {
+void* cursor_get_row(Cursor* cursor) {
 	Page* page = pager_get_page(btree_get_pager(cursor->btree), cursor->page_number);
 	return leaf_page_get_cell(page, cursor->cell_index);
 }
@@ -142,8 +142,8 @@ bool cursor_at_end(Cursor* cursor) {
 	return cursor->is_at_end;
 }
 
-void cursor_insert(Cursor* cursor, Row* row) {
-	uint32_t previous_key = cursor_get_row(cursor)->id;
+void cursor_insert(Cursor* cursor, uint8_t row[CELL_SIZE]) {
+	IdType previous_key = *(IdType*) cursor_get_row(cursor);
 	btree_insert(cursor->btree, row);
 	Cursor* new_cursor = cursor_table_find(cursor->btree, previous_key);
 	cursor->page_number = new_cursor->page_number;
@@ -164,10 +164,10 @@ void cursor_delete(Cursor* cursor) {
 	copy->is_at_end = cursor->is_at_end;
 	cursor_advance(copy);
 	bool has_next = !copy->is_at_end;
-	uint32_t next_key = has_next ? cursor_get_row(copy)->id : 0;
+	IdType next_key = has_next ? *(IdType*) cursor_get_row(copy) : 0;
 	cursor_close(copy);
 
-	if (!btree_delete(cursor->btree, cursor_get_row(cursor)->id)) {
+	if (!btree_delete(cursor->btree, *(IdType*) cursor_get_row(cursor))) {
 		fatal("[cursor] deletion failed");
 	}
 
