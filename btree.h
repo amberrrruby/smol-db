@@ -2,39 +2,7 @@
 #define BTREE_H
 // #define _POSIX_C_SOURCE 200809L
 
-#include <assert.h>
-#include <stdbool.h>
-#include <stdlib.h>
-#include <stdint.h>
-#include <stdio.h>
-#include <string.h>
-
-#include <unistd.h>
-#include <fcntl.h>
-
-#define PAGE_SIZE 4096
-#define TABLE_MAX_PAGES 2048
-
-#define CELL_SIZE 291
-#define PAGE_MAX_CELL_COUNT 12
-// 4096 - (1+4+8 + 4+4+4) / 291 = 13 R 288 but 13 is odd and it broke logic, so 12.
-#define PAGE_MAX_KEY_COUNT 338
-// Before: 4096 - (1+4+8 + 4) / 4 = 2x+1 => 2x+1 = 1019 R 3 => x = 509
-// Now: ptr (page number) = 4 bytes, key (INTEGER) = 8 bytes
-// 4096 - (1+4+8 + 4) = 8x + 4(x+1) = 12x + 4 => 4075 = 12x => 4075 / 12 = 339 R 7. Pick 338 for even number.
-#define PAGER_SENTINEL UINT32_MAX
-// sentinel reused in two different contexts: no parent, no next page
-#define CATALOG_ENTRY_SIZE 646
-// 64 + 2 + (32 + 1 + 2 + 1) * 16 + 4 = 646
-#define CATALOG_PAGE_MAX_ENTRY_COUNT 6
-// 4096 - (1+4+8 + 8+4+4+1) / 646 = 6 R 220
-#define TABLE_NOT_FOUND_SENTINEL UINT32_MAX
-#define MAX_COLS 16 // just any other sane value
-
-typedef struct Pager Pager;
-typedef struct BTree BTree;
-typedef uint8_t Page;
-typedef int64_t IdType;
+#include "utils.h"
 
 // typedef struct __attribute__((packed)) {
 // 	uint32_t id;
@@ -48,35 +16,10 @@ typedef enum {
 } NodeType;
 
 
-typedef enum { COL_INTEGER, COL_REAL, COL_BOOLEAN, COL_VARCHAR } ColumnType;
-
-typedef struct __attribute__((packed)) {
-	char name[32];
-	ColumnType type;
-	uint16_t max_length;
-	uint8_t flags;
-} ColumnDefinition;
-
-typedef struct __attribute__((packed)) {
-	char name[64];
-	uint16_t column_count;
-	ColumnDefinition columns[MAX_COLS];
-} TableDefinition;
-
 typedef struct {
 	TableDefinition td; // td lives on the page, here
 	uint32_t root_page_num;
 } CatalogEntry;
-
-typedef struct {
-	union {
-		int64_t as_integer;
-		double as_real;
-		char as_string[CELL_SIZE]; // for convenience, avoids lifetime issues...
-		uint8_t as_boolean;
-	};
-	bool is_null;
-} Value;
 
 size_t column_byte_size(ColumnDefinition*);
 size_t table_row_size(TableDefinition*);

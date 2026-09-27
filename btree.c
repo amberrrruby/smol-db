@@ -86,13 +86,6 @@ struct BTree {
 // 	NODE_LEAF = 1
 // } NodeType;
 
-// Error message utils
-static void fatal(const char* msg) {
-	fprintf(stderr, "fatal: %s\n", msg);
-	exit(EXIT_FAILURE);
-}
-
-
 size_t column_byte_size(ColumnDefinition* const cd) {
 	switch (cd->type) {
 		case COL_INTEGER:

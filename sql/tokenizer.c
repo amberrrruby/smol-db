@@ -34,20 +34,6 @@ static const char* RESERVED_KEYWORDS[] = {
 };
 static const size_t NUM_RESERVED_KEYWORDS = 22;
 
-// Error message utils
-static void fatal(const char* msg) {
-	fprintf(stderr, "fatal: %s\n", msg);
-	exit(EXIT_FAILURE);
-}
-
-static int _compat_strncasecmp(const char* a, const char* b, size_t n) {
-	for (size_t i = 0; i < n; i++) {
-		int diff = toupper((unsigned char)a[i]) - toupper((unsigned char)b[i]);
-		if (diff != 0) return diff;
-	}
-	return 0;
-}
-
 TokenArray* token_array_new() {
 	// Initializes and returns ownership of a token array with a capacity of 8.
 	TokenArray* array = malloc(sizeof(TokenArray));
@@ -108,7 +94,7 @@ bool is_keyword(const StringRange range) {
 		size_t len = strlen(RESERVED_KEYWORDS[i]);
 		if (
 			range.length == len
-			&& !_compat_strncasecmp(range.starting_char, RESERVED_KEYWORDS[i], len)
+			&& !strncasecmp_compat(range.starting_char, RESERVED_KEYWORDS[i], len)
 		) { return true; }
 	}
 	return false;
@@ -311,6 +297,14 @@ TokenArray* tokenize(const char* str) {
 				}
 			);
 			end++;
+		} else if (
+			(
+				(input.chars[end] == '-' || input.chars[end] == '+')
+				&& isdigit(lookahead(input, end, 1))
+			)
+		) {
+			end++; // consume the sign
+			parse_numeric(input, array, start, &end);
 		} else if (isdigit(input.chars[end])) {
 			parse_numeric(input, array, start, &end);
 		} else if (

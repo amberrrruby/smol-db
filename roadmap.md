@@ -27,10 +27,10 @@ Each stage introduces one new concept. Messy is fine; wrong is not.
 | 5 | WAL — Crash Recovery | done |
 | 6 | Page Free List | done |
 | 7 | Slotted Page Layout | deferred |
-| 8 | Schema Catalog | done |
+| 8 | Schema Catalog | revisiting now |
 | 9 | Multiple Tables | done |
 | 10 | Cursor / Iterator API | done |
-| 11 | SQL Tokenizer | not started |
+| 11 | SQL Tokenizer | done |
 | 12 | SQL Parser | not started |
 | 13 | SQL Executor + REPL | not started |
 | 14 | Doubly-Linked Leaf Chain + Reverse Scan | done |
@@ -293,9 +293,9 @@ Reopen the database. The table definition is restored from page 0. `CREATE TABLE
 a duplicate name returns an error. `DROP TABLE` removes the entry and adds root page
 to the free list.
 
-**Status:** done
+**Status:** revisiting now.
 
-**Notes:** Since schema fixed, table definition doesn't fit well. That part is deferred - only preparations for multiple tables (stage 9) is done.
+**Notes:** Width is bounded, but we can do flexible schema. Without it the frontend downstream is useless. Revisiting it to adapt flexible schema.
 
 ---
 
@@ -363,9 +363,9 @@ SELECT with WHERE, etc.). Assert exact token type and value sequences. Tokenizin
 invalid input (unclosed string, invalid character) returns `TOK_ERROR` at the right
 position.
 
-**Status:** not started
+**Status:** done
 
-**Notes:**
+**Notes:** check handoff notes
 
 ---
 
