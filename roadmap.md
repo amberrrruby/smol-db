@@ -27,11 +27,11 @@ Each stage introduces one new concept. Messy is fine; wrong is not.
 | 5 | WAL — Crash Recovery | done |
 | 6 | Page Free List | done |
 | 7 | Slotted Page Layout | deferred |
-| 8 | Schema Catalog | revisiting now |
+| 8 | Schema Catalog | done |
 | 9 | Multiple Tables | done |
 | 10 | Cursor / Iterator API | done |
 | 11 | SQL Tokenizer | done |
-| 12 | SQL Parser | not started |
+| 12 | SQL Parser | done |
 | 13 | SQL Executor + REPL | not started |
 | 14 | Doubly-Linked Leaf Chain + Reverse Scan | done |
 | 15 | Page-Level Reader-Writer Latching | not started |
@@ -293,7 +293,7 @@ Reopen the database. The table definition is restored from page 0. `CREATE TABLE
 a duplicate name returns an error. `DROP TABLE` removes the entry and adds root page
 to the free list.
 
-**Status:** revisiting now.
+**Status:** done.
 
 **Notes:** Width is bounded, but we can do flexible schema. Without it the frontend downstream is useless. Revisiting it to adapt flexible schema.
 
@@ -384,7 +384,7 @@ not a full AST); error reporting with position.
 for each. Parse intentionally malformed SQL; assert that the error message names the
 unexpected token. The parser does not access the catalog (pure syntax, no semantics).
 
-**Status:** not started
+**Status:** done
 
 **Notes:**
 

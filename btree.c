@@ -258,13 +258,13 @@ uint8_t catalog_page_get_num_entries(Page* page) {
 	return num_entries;
 }
 
-void catalog_page_set_num_entries(Page* page, uint32_t num_entries) {
+void catalog_page_set_num_entries(Page* page, uint8_t num_entries) { // previously u32. IS THIS WHY???
 	memcpy(page + CATALOG_NUM_ENTRIES_OFFSET, &num_entries, CATALOG_NUM_ENTRIES_SIZE);
 }
 
 CatalogEntry* catalog_page_get_entry_star(Page* catalog_page, size_t entry_index) {
 	if (entry_index >= CATALOG_PAGE_MAX_ENTRY_COUNT) {
-		fprintf(stderr, "[WARNING] tried to access table with entry index %lx which is OOB. NULL returned\n", entry_index);
+		fprintf(stderr, "[WARNING] tried to access table with entry index %llx which is OOB. NULL returned\n", entry_index);
 		return NULL;
 	}
 	return (CatalogEntry*) (catalog_page + CATALOG_HEADER_SIZE + (entry_index * CATALOG_ENTRY_SIZE));
@@ -332,6 +332,17 @@ static void _pager_free_page_recursive(Pager* pager, uint32_t page_number) {
 		_pager_free_page_recursive(pager, child_page_number);
 	}
 	pager_free_page(pager, page_number);
+}
+
+// Returns NULL if not found
+CatalogEntry* catalog_find_entry(Pager* pager, const char* name) {
+	Page* catalog_page = pager_get_page(pager, 0);
+	// uint8_t n = catalog_page_get_num_entries(catalog_page); // WRONG! [0, 1] -> [x, 1] -> fails to search 1.
+	for (uint8_t i = 0; i < CATALOG_PAGE_MAX_ENTRY_COUNT; i++) {
+		CatalogEntry* ce = catalog_page_get_entry_star(catalog_page, i);
+		if (strncmp(ce->td.name, name, MAX_TABLE_NAME_LENGTH) == 0) { return ce; }
+	}
+	return NULL;
 }
 
 
@@ -404,13 +415,28 @@ void btree_set_root_page_num(BTree* btr, uint32_t new_root_page_num) {
 	page_set_lsn(catalog_page, lsn);
 }
 
+// Checking if `td` can fit within the 291 byte cell limit.
+bool table_definition_size_limit_ok(TableDefinition const* const td) {
+	uint16_t accumulated_size = 0;
+	for (uint16_t i = 0; i < td->column_count; i++) {
+		accumulated_size += td->columns[i].max_length + (i != 0); // +1 for is_null? byte. first column: id hardcode, cannot be null
+		if (accumulated_size > CELL_SIZE) {
+			return false;
+		}
+	}
+	return true;
+}
 
 BTree* table_create(Pager* pager, TableDefinition const* const td) {
+	if (!table_definition_size_limit_ok(td)) {
+		fatal("[catalog] requested table definition too big, can't fit 291 bytes (sorry)\n");
+	}
 	// For creating not-yet on-disk tables.
 	Page* catalog_page = pager_get_page(pager, 0);
 	size_t entry_index = 0;
 	CatalogEntry* ce;
 	uint32_t num_entries = catalog_page_get_num_entries(catalog_page);
+
 	if (num_entries >= CATALOG_PAGE_MAX_ENTRY_COUNT) {
 		fatal("[catalog] tried to create a table but catalog is already full (sorry)\n");
 	}
@@ -427,6 +453,7 @@ BTree* table_create(Pager* pager, TableDefinition const* const td) {
 	
 	uint32_t new_root_page_num;
 	pager_alloc_page(pager, &new_root_page_num);
+	fprintf(stderr, "new_root_page_num: %d\n", new_root_page_num);
 
 	Page* new_root_page = pager_get_page(pager, new_root_page_num);
 	page_set_node_type(new_root_page, NODE_LEAF);
@@ -439,6 +466,7 @@ BTree* table_create(Pager* pager, TableDefinition const* const td) {
 	strncpy(ce->td.name, td->name, 64);
 	ce->td.column_count = td->column_count;
 	memcpy(ce->td.columns, td->columns, sizeof(ColumnDefinition) * td->column_count);
+	ce->root_page_num = new_root_page_num;
 	catalog_page_set_num_entries(catalog_page, 1 + num_entries);
 	// WAL: WRITE ENDS HERE (CATALOG PAGE)
 
@@ -486,23 +514,6 @@ void table_close(BTree* btree) {
 
 
 
-static ssize_t pread_compat(int fd, void* buf, size_t count, off_t offset) {
-    if (lseek(fd, offset, SEEK_SET) == -1) return -1;
-    return read(fd, buf, count);
-}
-
-static ssize_t pwrite_compat(int fd, const void* buf, size_t count, off_t offset) {
-    if (lseek(fd, offset, SEEK_SET) == -1) return -1;
-    return write(fd, buf, count);
-}
-
-size_t strnlen_compat(const char *s, size_t maxlen) {
-    size_t len = 0;
-    while (len < maxlen && s[len] != '\0') { len++; }
-    return len;
-}
-
-
 
 Pager* pager_open(const char* filename) {
 	int fd = open(filename, O_RDWR | O_CREAT, 0644);
@@ -531,6 +542,7 @@ Page* pager_get_page(Pager* pgr, uint32_t page_num) {
 	// fprintf(stderr, "get_page %u\n", page_num);
 	if (page_num >= pgr->num_pages) {
 		fprintf(stderr, "tried to fetch a page that doesn't exist: %d, pager has %d pages", page_num, pgr->num_pages);
+		fprintf(stderr, "did you do btree_init to initialize the pager for B+-tree use?");
 		exit(EXIT_FAILURE);
 	} else {
 		if (pgr->pages[page_num] == NULL) { // Cache miss

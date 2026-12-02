@@ -81,9 +81,43 @@ void test_create_multi_column(void) {
 	_cleanup("test_create_multi_column");
 }
 
+void test_create_multi_column_name_clash() {
+	assert_err(parse_sql("CREATE TABLE users (id INTEGER PRIMARY KEY, name VARCHAR(64), name INTEGER NOT NULL);"));
+	_cleanup("test_create_multi_column_name_clash");
+}
+
+void test_create_multi_column_almost_name_clash() {
+	ParseResult r = parse_sql(
+		"CREATE TABLE users (id INTEGER PRIMARY KEY, name VARCHAR(64), namel INTEGER NOT NULL, nam INTEGER);"
+	);
+	assert_ok(r);
+	CreateTableStatement* s = &r.statement.create_table_statement;
+	assert(strcmp(s->table_name, "users") == 0);
+	assert(s->column_count == 4);
+
+	assert(strcmp(s->columns[0].name, "id") == 0);
+	assert(s->columns[0].type == COL_INTEGER);
+	assert(s->columns[0].flags & COL_FLAG_PRIMARY_KEY);
+
+	assert(strcmp(s->columns[1].name, "name") == 0);
+	assert(s->columns[1].type == COL_VARCHAR);
+	assert(s->columns[1].max_length == 64);
+	assert(!(s->columns[1].flags & COL_FLAG_NOT_NULL));
+
+	assert(strcmp(s->columns[2].name, "namel") == 0);
+	assert(s->columns[2].type == COL_INTEGER);
+	assert(s->columns[2].flags & COL_FLAG_NOT_NULL);
+	assert(!(s->columns[2].flags & COL_FLAG_PRIMARY_KEY));
+
+	assert(strcmp(s->columns[3].name, "nam") == 0);
+	assert(s->columns[3].type == COL_INTEGER);
+	assert(!(s->columns[3].flags & COL_FLAG_NOT_NULL));
+	_cleanup("test_create_multi_column_almost_name_clash");
+}
+
 void test_create_all_column_types(void) {
 	ParseResult r = parse_sql(
-		"CREATE TABLE types (a INTEGER, b REAL, c VARCHAR(255), d BOOLEAN);"
+		"CREATE TABLE types (a INTEGER PRIMARY KEY, b REAL, c VARCHAR(255), d BOOLEAN);"
 	);
 	assert_ok(r);
 	CreateTableStatement* s = &r.statement.create_table_statement;
@@ -98,13 +132,16 @@ void test_create_all_column_types(void) {
 
 void test_create_varchar_width_boundary(void) {
 	// max_length = 1 and max_length = 65535 should both parse
-	ParseResult r1 = parse_sql("CREATE TABLE t (s VARCHAR(1));");
+	// Note that length validation (whether it fits the hardcoded 291 bytes) doesn't fall here.
+	// The B+-tree will validate it, not our responsibility.
+	ParseResult r1 = parse_sql("CREATE TABLE t (id INTEGER PRIMARY KEY, s VARCHAR(1));");
 	assert_ok(r1);
-	assert(r1.statement.create_table_statement.columns[0].max_length == 1);
+	assert(r1.statement.create_table_statement.columns[1].max_length == 1);
 
-	ParseResult r2 = parse_sql("CREATE TABLE t (s VARCHAR(65535));");
+	ParseResult r2 = parse_sql("CREATE TABLE t (id INTEGER PRIMARY KEY, s VARCHAR(65535));");
 	assert_ok(r2);
-	assert(r2.statement.create_table_statement.columns[0].max_length == 65535);
+	assert(r2.statement.create_table_statement.columns[1].max_length == 65535);
+
 	_cleanup("test_create_varchar_width_boundary");
 }
 
@@ -387,6 +424,8 @@ void test_error_empty_input(void) {
 int main(void) {
 	test_create_minimal();
 	test_create_multi_column();
+	test_create_multi_column_name_clash();
+	test_create_multi_column_almost_name_clash();
 	test_create_all_column_types();
 	test_create_varchar_width_boundary();
 	test_create_error_missing_rparen();

@@ -224,7 +224,7 @@ static void test_prev_at_start_is_noop(void) {
 }
 
 /* ── main ── */
-// !gcc -std=c11 -Wall -Wextra -g test_cursor.c cursor.c btree.c wal.c crc32.c -o test_cursor.exe
+// !gcc -std=c11 -Wall -Wextra -g test_cursor.c cursor.c btree.c wal.c crc32.c utils.c -o test_cursor.exe
 
 int main(void) {
     test_forward_scan_empty();

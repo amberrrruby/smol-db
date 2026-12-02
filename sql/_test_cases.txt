@@ -1,0 +1,84 @@
+CREATE: not much
+- just check if it's correctly mapped. that's just the logic to test
+- the rest should be caught by tests earlier in the pipeline. not our responsibility.
+
+- happy path: table name doesn't exist yet. verify table exists.
+- table name existed. verify it throws and original tables untouched.
+
+(+ parser tests: must have exactly one primary key)
+
+- multiple tables: create 1 table. create another valid table. verify two exists.
+
+DROP: not much
+just check if it's actually dropped.
+
+- universe has 1 table. drop that table. verify it's gone.
+- universe has 2 tables. drop table 0. verify table 0 gone, table 1 still there.
+- universe has * tables. try to drop a table that doesn't exist. verify it throws and original tables untouched.
+
+INSERT: not much
+
+neg cases:
+- inexistent table name: throw and untouched previous state.
+- universe has 1 table. insert into that table. verify it's in.
+- universe has 2 tables. insert into table 0. verify table 0 added, table 1 still same.
+
+- column count mismatch: TAUPS.
+- value type and column schema mismatch: TAUPS.
+  - includes null in non-null column!
+  - varchar: length validation
+- attempt-to-insert row's pk existed: TAUPS.
+
+- insert then scan "unit" test
+
+SELECT:
+- inexistent table name: TAUPS. different tables: same logic
+- where: inexistent column name
+- type mismatch for where
+- where operator supported vs unsupported cases
+  - test given: used LIKE, but I want a parser-supported operator but types don't support them
+  - `test_select_where_invalid_operator`
+  - `test_delete_where_invalid_operator`
+  - `test_update_where_invalid_operator`
+
+- where matching 0 rows success case
+- select star on empty table
+
+- select: inexistent column name
+
+- equality on PK search VS full scan
+- star / with column projection
+
+DELETE:
+- inexistent table name: TAUPS. different tables: same logic
+- universe has 1 table. delete from that table. verify the row's gone.
+- universe has 2 tables. delete from table 0. verify table 0 row is gone, table 1 still same.
+
+- where: inexistent column name
+- type mismatch for where
+- where operator supported vs unsupported cases
+- where matching 0 rows success case
+
+- equality on PK search VS full scan
+  - `test_delete_multiple_rows` vs its previous - difference?
+
+- delete from name (no where) case
+- last row delete success case
+- where deleting one row VS multiple rows success case
+
+UPDATE:
+- inexistent table name: TAUPS. different tables: same logic
+- universe has 1 table. update to that table. verify stuff's updated.
+- universe has 2 tables. update into table 0. verify table 0 stuff updated, table 1 still same.
+
+- setting PK, setting inexistent col, setting with wrong type: TAUPS.
+
+- where: inexistent column name
+- type mismatch for where
+- where operator supported vs unsupported cases
+- where matching 0 rows success case
+
+- no where updating all success case
+
+- equality on PK search VS full scan
+- where updating one row VS multiple rows success case

@@ -16,11 +16,6 @@ typedef enum {
 } NodeType;
 
 
-typedef struct {
-	TableDefinition td; // td lives on the page, here
-	uint32_t root_page_num;
-} CatalogEntry;
-
 size_t column_byte_size(ColumnDefinition*);
 size_t table_row_size(TableDefinition*);
 
@@ -83,9 +78,10 @@ uint32_t catalog_page_get_free_list_head(Page* page);
 void catalog_page_set_free_list_head(Page* page, uint32_t head);
 
 uint8_t catalog_page_get_num_entries(Page* page);
-void catalog_page_set_num_entries(Page* page, uint32_t num_entries);
+void catalog_page_set_num_entries(Page* page, uint8_t num_entries);
 CatalogEntry* catalog_page_get_entry_star(Page* catalog_page, size_t entry_index);
 void catalog_page_set_entry(Page* catalog_page, CatalogEntry* ce, size_t entry_index);
+CatalogEntry* catalog_find_entry(Pager* pager, const char* name);
 
 BTree* table_create(Pager* pager, const TableDefinition* const td);
 void table_drop(BTree* btree);

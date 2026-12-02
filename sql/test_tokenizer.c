@@ -253,6 +253,28 @@ void test_sql_select_where_gt(void) {
 	_cleanup("test_sql_select_where_gt");
 }
 
+void test_sql_select_where_true(void) {
+	/* SELECT * FROM users_active WHERE active = TRUE */
+	TokenType types[] = {
+		TOK_KEYWORD, TOK_STAR, TOK_KEYWORD, TOK_IDENT,
+		TOK_KEYWORD, TOK_IDENT, TOK_OP, TOK_KEYWORD,
+		TOK_EOF,
+	};
+	_check_types("SELECT * FROM users_active WHERE active = TRUE", types, 9);
+	_cleanup("test_sql_select_where_true");
+}
+
+void test_sql_select_where_null(void) {
+	/* SELECT * FROM users WHERE age = NULL */
+	TokenType types[] = {
+		TOK_KEYWORD, TOK_STAR, TOK_KEYWORD, TOK_IDENT,
+		TOK_KEYWORD, TOK_IDENT, TOK_OP, TOK_KEYWORD,
+		TOK_EOF,
+	};
+	_check_types("SELECT * FROM users WHERE age = NULL", types, 9);
+	_cleanup("test_sql_select_where_null");
+}
+
 void test_sql_delete(void) {
 	/* DELETE FROM users WHERE id = 5 */
 	TokenType types[] = {
@@ -318,6 +340,8 @@ int main(void) {
 	test_sql_select_star();
 	test_sql_select_where_eq();
 	test_sql_select_where_gt();
+	test_sql_select_where_true();
+	test_sql_select_where_null();
 	test_sql_delete();
 	test_sql_update();
 	test_sql_select_columns();

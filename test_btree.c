@@ -1022,7 +1022,7 @@ TEST(test_open_nonexistent_table) {
 
 
 /* ── main ────────────────────────────────────────────────────── */
-/* Do: !gcc -std=c11 -Wall -Wextra -g test_btree.c btree.c wal.c crc32.c -o test_btree.exe */
+/* Do: !gcc -std=c11 -Wall -Wextra -g test_btree.c btree.c wal.c crc32.c utils.c -o test_btree.exe */
 
 int main(void) {
 	printf("\nRunning B-tree tests\n");

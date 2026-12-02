@@ -12,10 +12,10 @@ struct Cursor {
 
 // Error message utils
 // have to copy over for now... sort this out sooner or later
-static void fatal(const char* msg) {
-	fprintf(stderr, "fatal: %s\n", msg);
-	exit(EXIT_FAILURE);
-}
+// static void fatal(const char* msg) {
+// 	fprintf(stderr, "fatal: %s\n", msg);
+// 	exit(EXIT_FAILURE);
+// }
 
 Cursor* cursor_table_start(BTree* btree) {
 	Pager* pager = btree_get_pager(btree);
@@ -143,6 +143,10 @@ bool cursor_at_end(Cursor* cursor) {
 }
 
 void cursor_insert(Cursor* cursor, uint8_t row[CELL_SIZE]) {
+	if (cursor->is_at_end) {
+		btree_insert(cursor->btree, row);
+		return;
+	}
 	IdType previous_key = *(IdType*) cursor_get_row(cursor);
 	btree_insert(cursor->btree, row);
 	Cursor* new_cursor = cursor_table_find(cursor->btree, previous_key);
@@ -187,3 +191,12 @@ void cursor_close(Cursor* cursor) {
 }
 
 BTree* cursor_get_btree(Cursor* cursor) { return cursor->btree; }
+
+void debug_cursor(const char* label, Cursor const* c) {
+	printf("[cursor] %s: page=%u cell=%u is_at_end=%s\n",
+		label,
+		c->page_number,
+		c->cell_index,
+		c->is_at_end ? "true" : "false");
+	fflush(stdout);
+}

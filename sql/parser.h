@@ -16,14 +16,6 @@
 #define MAX_ERROR_MESSAGE_LENGTH 128
 
 typedef enum {
-	VAL_INTEGER,
-	VAL_REAL,
-	VAL_STRING,
-	VAL_BOOLEAN,
-	VAL_NULL
-} TypeTag;
-
-typedef enum {
     OP_EQ, OP_NEQ, OP_LT, OP_GT, OP_LTE, OP_GTE
 } Operator;
 

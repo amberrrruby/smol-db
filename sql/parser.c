@@ -110,6 +110,7 @@ static Value parse_value(Token const* token) {
 			if (!parse_i64(token->literal, &result)) {
 				fatal("failed to parse i64 of a TOK_INT token\n");
 			}
+			value.type = VAL_INTEGER;
 			value.as_integer = is_negative_for_int ? -result : result;
 			value.is_null = false;
 			return value;
@@ -119,6 +120,7 @@ static Value parse_value(Token const* token) {
 			if (!parse_double(token->literal, &result)) {
 				fatal("failed to parse double of a TOK_REAL token\n");
 			}
+			value.type = VAL_REAL;
 			value.as_real = result;
 			value.is_null = false;
 			return value;
@@ -129,27 +131,29 @@ static Value parse_value(Token const* token) {
 				token->literal.starting_char + 1,
 				(token->literal.length - 2) * sizeof(char)
 			); // -2 for the opening and closing braces
+			value.type = VAL_STRING;
 			value.as_string[token->literal.length - 2] = '\0';
 			value.is_null = false;
 			return value;
 		}
-		case TOK_IDENT: {
+		case TOK_KEYWORD: {
 			StringRange literal = token->literal;
 			if (strncasecmp_compat(
 				literal.starting_char,
 				"NULL",
 				literal.length
 			) == 0) { // since parser hasn't advanced
+				value.type = VAL_NULL;
 				value.is_null = true;
 				return value;
 			}
 			uint8_t result;
 			if (parse_boolean(token->literal, &result)) {
+				value.type = VAL_BOOLEAN;
 				value.as_boolean = result;
 				value.is_null = false;
 				return value;
 			}
-			fatal("got TOK_KEYWORD unexpected in parse_value");
 		}
 		default:
 			fatal("got token with type other than the 5 expected value types\n");
@@ -239,7 +243,7 @@ static bool expect_column_type_and_advance(
 			snprintf(
 				err->message,
 				MAX_ERROR_MESSAGE_LENGTH,
-				"tried to initialize a varchar with length %.*s which is longer than supported (maximum: 65535)",
+				"invalid u16 value: %.*s",
 				(int) varchar_length_token->literal.length,
 				varchar_length_token->literal.starting_char
 			);
@@ -314,6 +318,7 @@ ParseResult parse_create_statement(Parser* parser) {
 		table_name_token->literal.starting_char
 	);
 	cts.column_count = 0;
+	bool primary_key_column_declared = false;
 	while (cts.column_count < MAX_COLS && !check(parser, TOK_RPAREN)) {
 		ColumnDefinition* col = &cts.columns[cts.column_count];
 
@@ -331,6 +336,27 @@ ParseResult parse_create_statement(Parser* parser) {
 			error.position = column_i_name_token->position;
 			return (ParseResult) { .error = error, .is_error = true };
 		}
+
+		// Check for duplicate column names
+		for (uint16_t i = 0; i < cts.column_count; i++) {
+			if (
+				strlen(cts.columns[i].name) == column_i_name_token->literal.length
+				&& strncmp(
+				cts.columns[i].name,
+				column_i_name_token->literal.starting_char,
+				column_i_name_token->literal.length
+			) == 0) {
+				snprintf(
+					error.message,
+					MAX_ERROR_MESSAGE_LENGTH,
+					"column name already existed: %s",
+					column_i_name_token->literal.starting_char
+				);
+				error.position = column_i_name_token->position;
+				return (ParseResult) { .error = error, .is_error = true };
+			}
+		}
+
 		snprintf(
 			col->name,
 			MAX_COLUMN_NAME_LENGTH,
@@ -355,10 +381,48 @@ ParseResult parse_create_statement(Parser* parser) {
 				col->flags |= COL_FLAG_NOT_NULL;
 			}
 			else if (match_keyword(parser, "PRIMARY")) {
+				if (primary_key_column_declared) {
+					snprintf(
+						error.message,
+						MAX_ERROR_MESSAGE_LENGTH,
+						"declared more than one primary key columns"
+					);
+					error.position = column_i_name_token->position;
+					return (ParseResult) { .error = error, .is_error = true };
+				}
+				if (cts.column_count != 0) {
+					snprintf(
+						error.message,
+						MAX_ERROR_MESSAGE_LENGTH,
+						"primary key is not in column 0, disagrees with hardcoded behaviour"
+					);
+					error.position = column_i_name_token->position;
+					return (ParseResult) { .error = error, .is_error = true };
+				}
+				primary_key_column_declared = true;
+				if (current_column_type != COL_INTEGER) {
+					snprintf(
+						error.message,
+						MAX_ERROR_MESSAGE_LENGTH,
+						"primary key is not of type integer, disagrees with hardcoded behaviour"
+					);
+					error.position = column_i_name_token->position;
+					return (ParseResult) { .error = error, .is_error = true };
+				}
 				advance(parser);
 				EXPECT_KEYWORD(_temp, parser, "KEY", error);
 				col->flags |= COL_FLAG_PRIMARY_KEY;
 			}
+		}
+		if (cts.column_count == 0
+			&& !primary_key_column_declared) {
+			snprintf(
+				error.message,
+				MAX_ERROR_MESSAGE_LENGTH,
+				"primary key not declared in column 0, disagrees with hardcoded behaviour"
+			);
+			error.position = column_i_name_token->position;
+			return (ParseResult) { .error = error, .is_error = true };
 		}
 		cts.column_count++;
 	}

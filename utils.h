@@ -28,10 +28,6 @@
 // 4096 - (1+4+8 + 4) = 8x + 4(x+1) = 12x + 4 => 4075 = 12x => 4075 / 12 = 339 R 7. Pick 338 for even number.
 #define PAGER_SENTINEL UINT32_MAX
 // sentinel reused in two different contexts: no parent, no next page
-#define CATALOG_ENTRY_SIZE 646
-// 64 + 2 + (32 + 1 + 2 + 1) * 16 + 4 = 646
-#define CATALOG_PAGE_MAX_ENTRY_COUNT 6
-// 4096 - (1+4+8 + 8+4+4+1) / 646 = 6 R 220
 #define TABLE_NOT_FOUND_SENTINEL UINT32_MAX
 
 #define COL_FLAG_NOT_NULL    (1 << 0)
@@ -77,6 +73,10 @@ typedef struct {
 
 typedef enum { COL_INTEGER, COL_REAL, COL_BOOLEAN, COL_VARCHAR } ColumnType;
 
+#define INTEGER_SIZE sizeof(int64_t)
+#define REAL_SIZE sizeof(double)
+#define BOOLEAN_SIZE sizeof(uint8_t)
+
 typedef struct __attribute__((packed)) {
 	char name[MAX_COLUMN_NAME_LENGTH];
 	ColumnType type;
@@ -90,11 +90,33 @@ typedef struct __attribute__((packed)) {
 	ColumnDefinition columns[MAX_COLS];
 } TableDefinition;
 
+typedef struct __attribute__((packed)) {
+	TableDefinition td; // td lives on the page, here
+	uint32_t root_page_num;
+} CatalogEntry;
+
+#define CATALOG_ENTRY_SIZE sizeof(CatalogEntry)
+// INCORRECT: 64 + 2 + (32 + 1 + 2 + 1) * 16 + 4 = 646
+#define CATALOG_PAGE_MAX_ENTRY_COUNT \
+    ((PAGE_SIZE - CATALOG_HEADER_SIZE) / sizeof(CatalogEntry))
+// INCORRECT:
+// #define CATALOG_PAGE_MAX_ENTRY_COUNT 6
+// 4096 - (1+4+8 + 8+4+4+1) / 646 = 6 R 220
+
+typedef enum {
+	VAL_INTEGER,
+	VAL_REAL,
+	VAL_STRING,
+	VAL_BOOLEAN,
+	VAL_NULL // wait why do we have two ways of describing something null?
+} TypeTag;
+
 typedef struct {
+	TypeTag type;
 	union {
 		int64_t as_integer;
 		double as_real;
-		char as_string[CELL_SIZE]; // for convenience, avoids lifetime issues...
+		char as_string[CELL_SIZE - 1]; // for convenience, avoids lifetime issues...
 		uint8_t as_boolean;
 	};
 	bool is_null;
@@ -102,6 +124,10 @@ typedef struct {
 
 void fatal(const char* msg);
 int strncasecmp_compat(const char* a, const char* b, size_t n);
+ssize_t pread_compat(int fd, void* buf, size_t count, off_t offset);
+ssize_t pwrite_compat(int fd, const void* buf, size_t count, off_t offset);
+size_t strnlen_compat(const char *s, size_t maxlen);
 const char* token_type_name(TokenType type);
+void dump_page(Page* page, const char* state_label);
 
 #endif
