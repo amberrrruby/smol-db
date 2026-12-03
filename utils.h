@@ -97,8 +97,9 @@ typedef struct __attribute__((packed)) {
 
 #define CATALOG_ENTRY_SIZE sizeof(CatalogEntry)
 // INCORRECT: 64 + 2 + (32 + 1 + 2 + 1) * 16 + 4 = 646
-#define CATALOG_PAGE_MAX_ENTRY_COUNT \
-    ((PAGE_SIZE - CATALOG_HEADER_SIZE) / sizeof(CatalogEntry))
+#define CATALOG_PAGE_MAX_ENTRY_COUNT 5
+// #define CATALOG_PAGE_MAX_ENTRY_COUNT \
+//     ((PAGE_SIZE - CATALOG_HEADER_SIZE) / sizeof(CatalogEntry))
 // INCORRECT:
 // #define CATALOG_PAGE_MAX_ENTRY_COUNT 6
 // 4096 - (1+4+8 + 8+4+4+1) / 646 = 6 R 220

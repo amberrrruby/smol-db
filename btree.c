@@ -291,6 +291,7 @@ void pager_free_page(Pager* pgr, uint32_t page_number) {
 	
 	// WAL: WRITE STARTS HERE (FREED PAGE)
 	Page* freed_page = pager_get_page(pgr, page_number);
+	memset(freed_page, 0, PAGE_SIZE); // how did I miss this?!?
 	memcpy(
 		freed_page,
 		&current_head,

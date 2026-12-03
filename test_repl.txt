@@ -1,0 +1,87 @@
+.tables
+CREATE TABLE users (id INTEGER PRIMARY KEY, name VARCHAR(64), age INTEGER NOT NULL);
+.tables
+.schema users
+INSERT INTO users VALUES (1, 'alice', 22);
+INSERT INTO users VALUES (2, 'bob', 30);
+INSERT INTO users VALUES (3, 'carol', 25);
+SELECT * FROM users;
+SELECT * FROM users WHERE id = 2;
+SELECT * FROM users WHERE age = 25;
+DELETE FROM users WHERE id = 2;
+SELECT * FROM users;
+UPDATE users SET age = 99 WHERE id = 1;
+SELECT * FROM users WHERE id = 1;
+INSERT INTO users VALUES (2, 'dave', 40);
+SELECT * FROM users;
+DROP TABLE users;
+.tables
+.exit
+
+
+
+-- Three-table setup
+CREATE TABLE products (id INTEGER PRIMARY KEY, name VARCHAR(32) NOT NULL, price REAL, in_stock BOOLEAN NOT NULL);
+CREATE TABLE orders (id INTEGER PRIMARY KEY, product_id INTEGER NOT NULL, qty INTEGER NOT NULL, note VARCHAR(64));
+CREATE TABLE audit (id INTEGER PRIMARY KEY, action VARCHAR(16) NOT NULL, target VARCHAR(32));
+.tables
+
+-- Populate products (REAL column, BOOLEAN column)
+INSERT INTO products VALUES (1, 'apple',  1.50, TRUE);
+INSERT INTO products VALUES (2, 'banana', 0.75, TRUE);
+INSERT INTO products VALUES (3, 'cherry', 3.00, FALSE);
+
+-- Populate orders (nullable note column — some NULL, some not)
+INSERT INTO orders VALUES (1, 1, 10, 'urgent');
+INSERT INTO orders VALUES (2, 2,  5, NULL);
+INSERT INTO orders VALUES (3, 1,  2, NULL);
+
+-- Populate audit
+INSERT INTO audit VALUES (1, 'INSERT', 'products');
+INSERT INTO audit VALUES (2, 'INSERT', 'orders');
+
+-- Full scans across all three tables
+SELECT * FROM products;
+SELECT * FROM orders;
+SELECT * FROM audit;
+
+-- BOOLEAN equality in WHERE
+SELECT * FROM products WHERE in_stock = TRUE;
+SELECT * FROM products WHERE in_stock = FALSE;
+
+-- REAL comparison
+SELECT * FROM products WHERE price > 1.0;
+SELECT * FROM products WHERE price <= 1.5;
+
+-- Non-pk filter with nullable column (rows with NULL note still appear in full scan)
+SELECT * FROM orders WHERE qty > 4;
+
+-- NOT NULL constraint on products.name
+INSERT INTO products VALUES (4, NULL, 2.0, TRUE);
+
+-- Update across tables independently
+UPDATE products SET in_stock = FALSE WHERE id = 2;
+SELECT * FROM products WHERE in_stock = TRUE;
+
+UPDATE orders SET note = 'backfilled' WHERE product_id = 1;
+SELECT * FROM orders;
+
+-- Delete from one table; others unaffected
+DELETE FROM audit WHERE id = 1;
+SELECT * FROM audit;
+SELECT * FROM products;
+SELECT * FROM orders;
+
+-- Drop one table; remaining two intact
+DROP TABLE audit;
+.tables
+SELECT * FROM products;
+SELECT * FROM orders;
+
+-- Reuse the freed catalog slot
+CREATE TABLE audit (id INTEGER PRIMARY KEY, action VARCHAR(16) NOT NULL, target VARCHAR(32));
+.tables
+INSERT INTO audit VALUES (99, 'REOPEN', 'audit');
+SELECT * FROM audit;
+
+.exit

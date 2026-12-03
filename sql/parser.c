@@ -853,7 +853,7 @@ ParseResult parse(TokenArray const* tokens) {
 		snprintf(
 			error.message,
 			MAX_ERROR_MESSAGE_LENGTH,
-			"unrecognized statement: got '%.*s",
+			"unrecognized statement: got %.*s",
 			(int) token->literal.length,
 			token->literal.starting_char
 		);

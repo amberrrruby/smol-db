@@ -1,0 +1,265 @@
+
+==== smol db REPL ====
+
+[db]> REPL got: CREATE TABLE users (id INTEGER PRIMARY KEY, name VARCHAR(32), age INTEGER NOT NULL);
+(Query executed successfully.)
+
+[db]> REPL got: INSERT INTO users VALUES (1, 'user1', 21);
+(Query executed successfully.)
+
+[db]> REPL got: INSERT INTO users VALUES (2, 'user2', 22);
+(Query executed successfully.)
+
+[db]> REPL got: INSERT INTO users VALUES (3, 'user3', 23);
+(Query executed successfully.)
+
+[db]> REPL got: INSERT INTO users VALUES (4, 'user4', 24);
+(Query executed successfully.)
+
+[db]> REPL got: INSERT INTO users VALUES (5, 'user5', 25);
+(Query executed successfully.)
+
+[db]> REPL got: INSERT INTO users VALUES (6, 'user6', 26);
+(Query executed successfully.)
+
+[db]> REPL got: INSERT INTO users VALUES (7, 'user7', 27);
+(Query executed successfully.)
+
+[db]> REPL got: INSERT INTO users VALUES (8, 'user8', 28);
+(Query executed successfully.)
+
+[db]> REPL got: INSERT INTO users VALUES (9, 'user9', 29);
+(Query executed successfully.)
+
+[db]> REPL got: INSERT INTO users VALUES (10, 'user10', 30);
+(Query executed successfully.)
+
+[db]> REPL got: INSERT INTO users VALUES (11, 'user11', 31);
+(Query executed successfully.)
+
+[db]> REPL got: INSERT INTO users VALUES (12, 'user12', 32);
+(Query executed successfully.)
+
+[db]> REPL got: INSERT INTO users VALUES (13, 'user13', 33);
+(Query executed successfully.)
+
+[db]> REPL got: INSERT INTO users VALUES (14, 'user14', 34);
+(Query executed successfully.)
+
+[db]> REPL got: INSERT INTO users VALUES (15, 'user15', 35);
+(Query executed successfully.)
+
+[db]> REPL got: INSERT INTO users VALUES (16, 'user16', 36);
+(Query executed successfully.)
+
+[db]> REPL got: INSERT INTO users VALUES (17, 'user17', 37);
+(Query executed successfully.)
+
+[db]> REPL got: INSERT INTO users VALUES (18, 'user18', 38);
+(Query executed successfully.)
+
+[db]> REPL got: INSERT INTO users VALUES (19, 'user19', 39);
+(Query executed successfully.)
+
+[db]> REPL got: INSERT INTO users VALUES (20, 'user20', 40);
+(Query executed successfully.)
+
+[db]> REPL got: INSERT INTO users VALUES (21, 'user21', 41);
+(Query executed successfully.)
+
+[db]> REPL got: INSERT INTO users VALUES (22, 'user22', 42);
+(Query executed successfully.)
+
+[db]> REPL got: INSERT INTO users VALUES (23, 'user23', 43);
+(Query executed successfully.)
+
+[db]> REPL got: INSERT INTO users VALUES (24, 'user24', 44);
+(Query executed successfully.)
+
+[db]> REPL got: INSERT INTO users VALUES (25, 'user25', 45);
+(Query executed successfully.)
+
+[db]> REPL got: INSERT INTO users VALUES (26, 'user26', 46);
+(Query executed successfully.)
+
+[db]> REPL got: INSERT INTO users VALUES (27, 'user27', 47);
+(Query executed successfully.)
+
+[db]> REPL got: INSERT INTO users VALUES (28, 'user28', 48);
+(Query executed successfully.)
+
+[db]> REPL got: INSERT INTO users VALUES (29, 'user29', 49);
+(Query executed successfully.)
+
+[db]> REPL got: INSERT INTO users VALUES (30, 'user30', 50);
+(Query executed successfully.)
+
+[db]> REPL got: INSERT INTO users VALUES (31, 'user31', 51);
+(Query executed successfully.)
+
+[db]> REPL got: INSERT INTO users VALUES (32, 'user32', 52);
+(Query executed successfully.)
+
+[db]> REPL got: INSERT INTO users VALUES (33, 'user33', 53);
+(Query executed successfully.)
+
+[db]> REPL got: INSERT INTO users VALUES (34, 'user34', 54);
+(Query executed successfully.)
+
+[db]> REPL got: INSERT INTO users VALUES (35, 'user35', 55);
+(Query executed successfully.)
+
+[db]> REPL got: INSERT INTO users VALUES (36, 'user36', 56);
+(Query executed successfully.)
+
+[db]> REPL got: INSERT INTO users VALUES (37, 'user37', 57);
+(Query executed successfully.)
+
+[db]> REPL got: INSERT INTO users VALUES (38, 'user38', 58);
+(Query executed successfully.)
+
+[db]> REPL got: INSERT INTO users VALUES (39, 'user39', 59);
+(Query executed successfully.)
+
+[db]> REPL got: INSERT INTO users VALUES (40, 'user40', 20);
+(Query executed successfully.)
+
+[db]> REPL got: INSERT INTO users VALUES (41, 'user41', 21);
+(Query executed successfully.)
+
+[db]> REPL got: INSERT INTO users VALUES (42, 'user42', 22);
+(Query executed successfully.)
+
+[db]> REPL got: INSERT INTO users VALUES (43, 'user43', 23);
+(Query executed successfully.)
+
+[db]> REPL got: INSERT INTO users VALUES (44, 'user44', 24);
+(Query executed successfully.)
+
+[db]> REPL got: INSERT INTO users VALUES (45, 'user45', 25);
+(Query executed successfully.)
+
+[db]> REPL got: INSERT INTO users VALUES (46, 'user46', 26);
+(Query executed successfully.)
+
+[db]> REPL got: INSERT INTO users VALUES (47, 'user47', 27);
+(Query executed successfully.)
+
+[db]> REPL got: INSERT INTO users VALUES (48, 'user48', 28);
+(Query executed successfully.)
+
+[db]> REPL got: INSERT INTO users VALUES (49, 'user49', 29);
+(Query executed successfully.)
+
+[db]> REPL got: INSERT INTO users VALUES (50, 'user50', 30);
+(Query executed successfully.)
+
+[db]> REPL got: SELECT * FROM users WHERE id = 25;
+25 | user25 | 45
+(Query executed successfully.)
+
+[db]> REPL got: SELECT * FROM users WHERE age = 22;
+2 | user2 | 22
+42 | user42 | 22
+(Query executed successfully.)
+
+[db]> REPL got: DELETE FROM users WHERE id = 1;
+(Query executed successfully.)
+
+[db]> REPL got: DELETE FROM users WHERE id = 2;
+(Query executed successfully.)
+
+[db]> REPL got: DELETE FROM users WHERE id = 3;
+(Query executed successfully.)
+
+[db]> REPL got: DELETE FROM users WHERE id = 4;
+(Query executed successfully.)
+
+[db]> REPL got: DELETE FROM users WHERE id = 5;
+(Query executed successfully.)
+
+[db]> REPL got: DELETE FROM users WHERE id = 6;
+(Query executed successfully.)
+
+[db]> REPL got: DELETE FROM users WHERE id = 7;
+(Query executed successfully.)
+
+[db]> REPL got: DELETE FROM users WHERE id = 8;
+(Query executed successfully.)
+
+[db]> REPL got: DELETE FROM users WHERE id = 9;
+(Query executed successfully.)
+
+[db]> REPL got: DELETE FROM users WHERE id = 10;
+(Query executed successfully.)
+
+[db]> REPL got: SELECT * FROM users;
+11 | user11 | 31
+12 | user12 | 32
+13 | user13 | 33
+14 | user14 | 34
+15 | user15 | 35
+16 | user16 | 36
+17 | user17 | 37
+18 | user18 | 38
+19 | user19 | 39
+20 | user20 | 40
+21 | user21 | 41
+22 | user22 | 42
+23 | user23 | 43
+24 | user24 | 44
+25 | user25 | 45
+26 | user26 | 46
+27 | user27 | 47
+28 | user28 | 48
+29 | user29 | 49
+30 | user30 | 50
+31 | user31 | 51
+32 | user32 | 52
+33 | user33 | 53
+34 | user34 | 54
+35 | user35 | 55
+36 | user36 | 56
+37 | user37 | 57
+38 | user38 | 58
+39 | user39 | 59
+40 | user40 | 20
+41 | user41 | 21
+42 | user42 | 22
+43 | user43 | 23
+44 | user44 | 24
+45 | user45 | 25
+46 | user46 | 26
+47 | user47 | 27
+48 | user48 | 28
+49 | user49 | 29
+50 | user50 | 30
+(Query executed successfully.)
+
+[db]> REPL got: UPDATE users SET age = 99 WHERE id = 11;
+(Query executed successfully.)
+
+[db]> REPL got: UPDATE users SET age = 99 WHERE id = 12;
+(Query executed successfully.)
+
+[db]> REPL got: UPDATE users SET age = 99 WHERE id = 13;
+(Query executed successfully.)
+
+[db]> REPL got: UPDATE users SET age = 99 WHERE id = 14;
+(Query executed successfully.)
+
+[db]> REPL got: UPDATE users SET age = 99 WHERE id = 15;
+(Query executed successfully.)
+
+[db]> REPL got: SELECT * FROM users WHERE age = 99;
+11 | user11 | 99
+12 | user12 | 99
+13 | user13 | 99
+14 | user14 | 99
+15 | user15 | 99
+(Query executed successfully.)
+
+[db]> REPL got: .exit
+
+==== REPL shutting down. ====
+

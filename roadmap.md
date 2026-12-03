@@ -32,7 +32,7 @@ Each stage introduces one new concept. Messy is fine; wrong is not.
 | 10 | Cursor / Iterator API | done |
 | 11 | SQL Tokenizer | done |
 | 12 | SQL Parser | done |
-| 13 | SQL Executor + REPL | not started |
+| 13 | SQL Executor + REPL | done |
 | 14 | Doubly-Linked Leaf Chain + Reverse Scan | done |
 | 15 | Page-Level Reader-Writer Latching | not started |
 
@@ -61,7 +61,6 @@ src/
   db.h / db.c                # top-level public API
 test/
   test_btree.c               # existing tests, must still pass
-Makefile
 ```
 
 All existing accessor one-liners (`leaf_page_get_cell_count`, etc.) become `static inline`
@@ -410,7 +409,7 @@ schema; index seek vs full scan decision; output formatting.
 delete 10 rows, verify scan count, update 5 rows, verify updated values. All via the
 REPL, output compared to expected strings.
 
-**Status:** not started
+**Status:** done
 
 **Notes:**
 

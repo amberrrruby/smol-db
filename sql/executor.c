@@ -63,7 +63,7 @@ ExecStatus row_serialize(
 					&(value_i->as_integer),
 					INTEGER_SIZE
 				);
-				current_size += INTEGER_SIZE;
+				current_size += INTEGER_SIZE + (i != 0 ? 1 : 0); // you have to add because out_i is recalculated each time!
 				break;
 			case COL_REAL:
 				if (!value_i->is_null && value_i->type != VAL_REAL) { return EXEC_ERROR_TYPE_MISMATCH; }
@@ -74,7 +74,7 @@ ExecStatus row_serialize(
 					&(value_i->as_real),
 					REAL_SIZE
 				);
-				current_size += REAL_SIZE;
+				current_size += REAL_SIZE + 1;
 				break;
 			case COL_BOOLEAN:
 				if (!value_i->is_null && value_i->type != VAL_BOOLEAN) { return EXEC_ERROR_TYPE_MISMATCH; }
@@ -85,7 +85,7 @@ ExecStatus row_serialize(
 					&(value_i->as_boolean),
 					BOOLEAN_SIZE
 				);
-				current_size += BOOLEAN_SIZE;
+				current_size += BOOLEAN_SIZE + 1;
 				break;
 			case COL_VARCHAR:
 				if (!value_i->is_null && value_i->type != VAL_STRING) { return EXEC_ERROR_TYPE_MISMATCH; }
@@ -100,7 +100,7 @@ ExecStatus row_serialize(
 						column_i->max_length
 					)
 				);
-				current_size += column_i->max_length;
+				current_size += column_i->max_length + 1;
 				break;
 		}
 	}
@@ -140,7 +140,7 @@ void row_deserialize(
 					);
 					value_i->type = VAL_INTEGER;
 				}
-				current_size += INTEGER_SIZE;
+				current_size += INTEGER_SIZE + (i != 0 ? 1 : 0); // Same here...
 				break;
 			case COL_REAL:
 				if (*src_i == 1) {
@@ -157,7 +157,7 @@ void row_deserialize(
 					);
 					value_i->type = VAL_REAL;
 				}
-				current_size += REAL_SIZE;
+				current_size += REAL_SIZE + 1;
 				break;
 			case COL_BOOLEAN:
 				if (*src_i == 1) {
@@ -174,7 +174,7 @@ void row_deserialize(
 					);
 					value_i->type = VAL_BOOLEAN;
 				}
-				current_size += BOOLEAN_SIZE;
+				current_size += BOOLEAN_SIZE + 1;
 				break;
 			case COL_VARCHAR:
 				if (*src_i == 1) {
@@ -192,7 +192,7 @@ void row_deserialize(
 					value_i->as_string[column_i->max_length] = '\0';
 					value_i->type = VAL_STRING;
 				}
-				current_size += column_i->max_length;
+				current_size += column_i->max_length + 1;
 				break;
 		}
 	}
@@ -466,15 +466,15 @@ static ExecResult execute_insert(
 
 	// 3. type-check each value against schema column
 	// 4. NOT NULL check on each column
-	ExecResult result;
+	ExecStatus status;
 	for (uint8_t i = 0; i < statement->value_count; i++) {
 		// TODO: tighter check on first column to make sure it's a valid type
 		if (!check_value_type(
 			&statement->values[i],
 			&td->columns[i],
-			&(result.status)
+			&status
 		)) {
-			return result;
+			return exec_error(status);
 		}
 	}
 
@@ -490,7 +490,7 @@ static ExecResult execute_insert(
 	
 	// 6. row_serialize
 	uint8_t out[CELL_SIZE];
-	ExecStatus status = row_serialize(td, statement->values, out);
+	status = row_serialize(td, statement->values, out);
 	if (status != EXEC_OK) {
 		fprintf(stderr, "here?\n");
 		return exec_error(status);
@@ -564,8 +564,8 @@ static ExecResult execute_select(
 	}
 	
 	// 4. scan
-	Value row_values[MAX_COLS];
-	Value projected[MAX_COLS];
+	Value row_values[MAX_COLS] = { 0 }; // grr
+	Value projected[MAX_COLS] = { 0 };
 	if (is_pk_eq_seek) {
 		if (!cursor_at_end(c)) {
 			row_deserialize(td, (uint8_t*) cursor_get_row(c), row_values);
