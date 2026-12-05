@@ -33,7 +33,7 @@
 #define COL_FLAG_NOT_NULL    (1 << 0)
 #define COL_FLAG_PRIMARY_KEY (1 << 1)
 
-typedef struct Pager Pager;
+// typedef struct Pager Pager;
 typedef struct BTree BTree;
 typedef uint8_t Page;
 typedef int64_t IdType;

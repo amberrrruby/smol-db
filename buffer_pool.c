@@ -122,5 +122,5 @@ void bp_flush_all(void) {
 			frames[i].dirty = false;
 		}
 	}
-	pager_close(pager);
+	// pager_close(pager);
 }

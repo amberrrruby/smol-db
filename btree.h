@@ -2,6 +2,8 @@
 #define BTREE_H
 // #define _POSIX_C_SOURCE 200809L
 
+#include "buffer_pool.h"
+#include "pager.h"
 #include "utils.h"
 
 // typedef struct __attribute__((packed)) {
@@ -19,12 +21,12 @@ typedef enum {
 size_t column_byte_size(ColumnDefinition*);
 size_t table_row_size(TableDefinition*);
 
-
-Pager* pager_open(const char* filename);
-Page* pager_get_page(Pager* pgr, uint32_t page_num);
-void pager_alloc_page(Pager* pgr, uint32_t* new_page_num);
-void pager_close(Pager* pgr);
-
+//
+// Pager* pager_open(const char* filename);
+// Page* pager_get_page(Pager* pgr, uint32_t page_num);
+// void pager_alloc_page(Pager* pgr, uint32_t* new_page_num);
+// void pager_close(Pager* pgr);
+//
 
 NodeType page_get_node_type(Page* page);
 void page_set_node_type(Page* page, NodeType type);

@@ -74,6 +74,7 @@ static int test_freelist_non_empty_after_deletes(void) {
     cleanup();
     Pager* pgr = pager_open(DB_PATH);
 	btree_init(pgr);
+	catalog_init();
 	BTree* btr = table_create(pgr, MAIN_TABLE_DEFINITION);
 
     for (uint32_t i = 1; i <= 100; i++) {
@@ -85,7 +86,7 @@ static int test_freelist_non_empty_after_deletes(void) {
         btree_delete(btr, i);
     }
 
-    Page*  cat = pager_get_page(pgr, 0);
+    Page*  cat = global_catalog_page;
     uint32_t head = catalog_page_get_free_list_head(cat);
 
     table_drop(btr);
@@ -107,6 +108,7 @@ static int test_file_does_not_grow_after_reuse(void) {
     cleanup();
     Pager* pgr = pager_open(DB_PATH);
 	btree_init(pgr);
+	catalog_init();
 	BTree* btr = table_create(pgr, MAIN_TABLE_DEFINITION);
 	uint8_t r[CELL_SIZE];
 
@@ -156,6 +158,7 @@ static int test_all_rows_retrievable_after_reuse(void) {
     cleanup();
     Pager* pgr = pager_open(DB_PATH);
 	btree_init(pgr);
+	catalog_init();
 	BTree* btr = table_create(pgr, MAIN_TABLE_DEFINITION);
 	uint8_t r[CELL_SIZE];
 
@@ -220,6 +223,7 @@ static int test_scan_sorted_after_reuse(void) {
     cleanup();
     Pager* pgr = pager_open(DB_PATH);
 	btree_init(pgr);
+	catalog_init();
 	BTree* btr = table_create(pgr, MAIN_TABLE_DEFINITION);
 
 	uint8_t r[CELL_SIZE];
@@ -274,6 +278,7 @@ static int test_freelist_chain_integrity(void) {
     cleanup();
     Pager* pgr = pager_open(DB_PATH);
 	btree_init(pgr);
+	catalog_init();
 	BTree* btr = table_create(pgr, MAIN_TABLE_DEFINITION);
 	uint8_t r[CELL_SIZE];
 
@@ -288,7 +293,7 @@ static int test_freelist_chain_integrity(void) {
         btree_delete(btr, i);
     }
 
-    Page* cat  = pager_get_page(pgr, 0);
+    Page* cat  = global_catalog_page;
     uint32_t head_before = catalog_page_get_free_list_head(cat);
     if (head_before == 0) {
         /* Not enough merges happened to populate the list — skip gracefully */
@@ -299,9 +304,14 @@ static int test_freelist_chain_integrity(void) {
     }
 
     /* Read second node in chain */
-    Page* freed_page = pager_get_page(pgr, head_before);
+    // Page* freed_page = pager_get_page(pgr, head_before);
+	FrameId freed_page_fid = bp_pin(head_before);
+	Page* freed_page = bp_get_page(freed_page_fid);
+
     uint32_t second;
     memcpy(&second, freed_page, sizeof(uint32_t));
+
+	bp_unpin(freed_page_fid, false);
 
     table_close(btr);
 	pager_close(pgr);
@@ -338,6 +348,7 @@ static int test_crash_recovery_during_free(void) {
     cleanup();
     Pager* pgr = pager_open(DB_PATH);
 	btree_init(pgr);
+	catalog_init();
 	BTree* btr = table_create(pgr, MAIN_TABLE_DEFINITION);
 	uint8_t r[CELL_SIZE];
 

@@ -2,6 +2,7 @@
 #define EXECUTOR_H
 
 #include "../utils.h"
+#include "../pager.h"
 
 typedef enum {
 	EXEC_OK = 0,

@@ -1,7 +1,7 @@
 /**
  * gcc -std=c11 -Wall -Wextra -Wpedantic -g
  * sql/repl.c sql/executor.c sql/tokenizer.c sql/parser.c
- * btree.c cursor.c wal.c crc32.c utils.c
+ * btree.c cursor.c wal.c crc32.c buffer_pool.c utils.c
  * -o sql/repl.exe 2> err.txt
  */
 
@@ -15,12 +15,18 @@ int main(int argc, char* argv[]) {
 		const char* path = argv[1];
 		bool file_existed = access(path, F_OK) == 0;
 		pager = pager_open(path);
-		if (!file_existed) { btree_init(pager); }
+		bp_init(pager);
+		if (!file_existed) {
+			btree_init(pager);
+			catalog_init();
+		}
 	} else if (argc == 1) {
 		remove("_smol_db_repl_session.db");
 		remove("_smol_db_repl_session.db.wal");
 		pager = pager_open("_smol_db_repl_session.db");
+		bp_init(pager);
 		btree_init(pager);
+		catalog_init();
 	} else {
 		fprintf(stderr, "Expected only one filepath argument.");
 		return 1;
@@ -45,7 +51,7 @@ int main(int argc, char* argv[]) {
 			break;
 		} else if (strcmp(buffer, ".tables") == 0) {
 			puts("\n==== Tables available in this session: ====\n");
-			Page* catalog_page = pager_get_page(pager, 0);
+			Page* catalog_page = global_catalog_page;
 			uint8_t num_tables = 0;
 			for (uint8_t i = 0; i < CATALOG_PAGE_MAX_ENTRY_COUNT; i++) {
 				CatalogEntry const* ce = catalog_page_get_entry_star(catalog_page, i);
@@ -85,6 +91,7 @@ int main(int argc, char* argv[]) {
 			}
 		}
 	}
+	bp_flush_all();
 	pager_close(pager);
 	if (argc == 2) {
 		char wal_path[1024];

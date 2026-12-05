@@ -70,11 +70,11 @@ enum {
 
 typedef uint8_t Page;
 
-struct Pager {
-    int fd;
-    uint32_t num_pages;
-    Page* pages[TABLE_MAX_PAGES];
-};
+// struct Pager {
+//     int fd;
+//     uint32_t num_pages;
+//     Page* pages[TABLE_MAX_PAGES];
+// }; // argh, good bye
 
 struct BTree {
 	Pager* pager;
@@ -282,66 +282,16 @@ void catalog_page_set_root_page_num(CatalogEntry* ce, uint32_t root_page_num) {
 }
 
 
-void pager_free_page(Pager* pgr, uint32_t page_number) {
-	//     head
-	//      [] -> [] -> [] -> null
-	// ^^^^ free page added here
-	Page* catalog_page = pager_get_page(pgr, 0);
-	uint32_t current_head = catalog_page_get_free_list_head(catalog_page); // Read out the current free list head's page number.
-	
-	// WAL: WRITE STARTS HERE (FREED PAGE)
-	Page* freed_page = pager_get_page(pgr, page_number);
-	memset(freed_page, 0, PAGE_SIZE); // how did I miss this?!?
-	memcpy(
-		freed_page,
-		&current_head,
-		sizeof(uint32_t)
-	); // Write next_free directly onto the first 4 bytes of the freed page
-	// WAL: WRITE ENDS HERE (FREED PAGE)
-	uint64_t freed_page_lsn = wal_begin_write(
-		page_number,
-		page_get_lsn(freed_page),
-		freed_page
-	);
-	page_set_lsn(freed_page, freed_page_lsn);
-
-	// WAL: WRITE STARTS HERE (CATALOG PAGE)
-	catalog_page_set_free_list_head(catalog_page, page_number);
-	// WAL: WRITE ENDS HERE (CATALOG PAGE)
-	uint64_t catalog_page_lsn = wal_begin_write(
-		0,
-		page_get_lsn(catalog_page),
-		catalog_page
-	);
-	page_set_lsn(catalog_page, catalog_page_lsn);
-}
-
-// Post-order traversal of the B+-tree. Recursion is fine due to B+-tree advantages.
-static void _pager_free_page_recursive(Pager* pager, uint32_t page_number) {
-	if (page_number == 0 || page_number == PAGER_SENTINEL) {
-		fprintf(stderr, "[WARN] _pager_free_page_recursive: tried to free page number %x, defensively returned\n", page_number);
-		return;
-	}
-	Page* page = pager_get_page(pager, page_number);
-
-	// Base case
-	if (page_get_node_type(page) == NODE_LEAF) { pager_free_page(pager, page_number); return; }
-
-	// Recursive case
-	for (uint32_t i = 0; i < internal_page_get_key_count(page) + 1; i++) {
-		uint32_t child_page_number = internal_page_get_ptr(page, i);
-		_pager_free_page_recursive(pager, child_page_number);
-	}
-	pager_free_page(pager, page_number);
-}
-
 // Returns NULL if not found
 CatalogEntry* catalog_find_entry(Pager* pager, const char* name) {
-	Page* catalog_page = pager_get_page(pager, 0);
+	Page* catalog_page = global_catalog_page;
+
 	// uint8_t n = catalog_page_get_num_entries(catalog_page); // WRONG! [0, 1] -> [x, 1] -> fails to search 1.
 	for (uint8_t i = 0; i < CATALOG_PAGE_MAX_ENTRY_COUNT; i++) {
 		CatalogEntry* ce = catalog_page_get_entry_star(catalog_page, i);
-		if (strncmp(ce->td.name, name, MAX_TABLE_NAME_LENGTH) == 0) { return ce; }
+		if (strncmp(ce->td.name, name, MAX_TABLE_NAME_LENGTH) == 0) {
+			return ce;
+		}
 	}
 	return NULL;
 }
@@ -353,8 +303,23 @@ void btree_init(Pager* pgr) {
 		fatal("[pager] a non-empty pager is given for bootstrapping a B+-tree contexted pager");
 	}
 
-	uint32_t catalog_page_num;
-	pager_alloc_page(pgr, &catalog_page_num);
+	uint8_t zeros[PAGE_SIZE] = { 0 };
+	if (pwrite_compat(pgr->fd, zeros, PAGE_SIZE, 0) == -1) {
+		fatal("[btree_init] failed to write catalog page");
+	}
+	pgr->num_pages = 1;
+	// Then catalog_init() must be called by caller to pin the catalog page for the session.
+}
+
+static Page* global_catalog_page = NULL;
+
+void catalog_init() {
+	if (global_catalog_page != NULL) {
+		fprintf("[catalog] tried to init global catalog page singleton ptr which is not null");
+		return;
+	}
+	FrameId fid = bp_pin(0);
+	global_catalog_page = bp_get_page(fid); // bumps it permanantly to > 0.
 }
 
 static BTree* btree_open(
@@ -377,13 +342,21 @@ TableDefinition* btree_get_table_definition(BTree* btr) {
 }
 
 uint8_t btree_height(BTree* btr) {
-	Page* traversal = pager_get_page(
-		btr->pager,
-		btr->ce->root_page_num
-	);
+	// Page* traversal = pager_get_page(
+	// 	btr->pager,
+	// 	btr->ce->root_page_num
+	// );
+
+	FrameId traversal_fid = bp_pin(btr->ce->root_page_num);
+	Page* traversal = bp_get_page(traversal_fid);
+
 	uint8_t height = 1;
 	while (page_get_node_type(traversal) == NODE_INTERNAL) {
-		traversal = pager_get_page(btr->pager, internal_page_get_ptr(traversal, 0));
+		// traversal = pager_get_page(btr->pager, internal_page_get_ptr(traversal, 0));
+		uint32_t ptr = internal_page_get_ptr(traversal, 0);
+		bp_unpin(traversal_fid, false);
+		traversal_fid = bp_pin(ptr);
+		traversal = bp_get_page(traversal_fid);
 		++height;
 	}
 	return height;
@@ -407,7 +380,7 @@ uint32_t btree_get_root_page_num(BTree* btr) {
 }
 
 void btree_set_root_page_num(BTree* btr, uint32_t new_root_page_num) {
-	Page* catalog_page = pager_get_page(btr->pager, 0);
+	Page* catalog_page = global_catalog_page;
 	// WAL: WRITE STARTS HERE (CATALOG PAGE)
 	catalog_page_set_root_page_num(btr->ce, new_root_page_num);
 	// WAL: WRITE ENDS HERE (CATALOG PAGE)
@@ -433,7 +406,7 @@ BTree* table_create(Pager* pager, TableDefinition const* const td) {
 		fatal("[catalog] requested table definition too big, can't fit 291 bytes (sorry)\n");
 	}
 	// For creating not-yet on-disk tables.
-	Page* catalog_page = pager_get_page(pager, 0);
+	Page* catalog_page = global_catalog_page;
 	size_t entry_index = 0;
 	CatalogEntry* ce;
 	uint32_t num_entries = catalog_page_get_num_entries(catalog_page);
@@ -456,11 +429,16 @@ BTree* table_create(Pager* pager, TableDefinition const* const td) {
 	pager_alloc_page(pager, &new_root_page_num);
 	fprintf(stderr, "new_root_page_num: %d\n", new_root_page_num);
 
-	Page* new_root_page = pager_get_page(pager, new_root_page_num);
+	// Page* new_root_page = pager_get_page(pager, new_root_page_num);
+	FrameId new_root_page_fid = bp_pin(new_root_page_num);
+	Page* new_root_page = bp_get_page(new_root_page_fid);
+
 	page_set_node_type(new_root_page, NODE_LEAF);
 	page_set_parent(new_root_page, PAGER_SENTINEL);
 	leaf_page_set_next_page_num(new_root_page, PAGER_SENTINEL);
 	leaf_page_set_previous_page_num(new_root_page, PAGER_SENTINEL);
+
+	bp_unpin(new_root_page_fid, true);
 
 	// WAL: WRITE STARTS HERE (CATALOG PAGE)
 	memset(ce, 0, CATALOG_ENTRY_SIZE);
@@ -479,17 +457,18 @@ BTree* table_create(Pager* pager, TableDefinition const* const td) {
 
 BTree* table_open(Pager* pager, const TableDefinition* const td) {
 	// For reopening on-disk tables.
-    Page* catalog_page = pager_get_page(pager, 0);
+    Page* catalog_page = global_catalog_page;
     uint32_t idx = catalog_page_get_table_index(catalog_page, td->name);
-    if (idx == TABLE_NOT_FOUND_SENTINEL) { return NULL; }
-
+    if (idx == TABLE_NOT_FOUND_SENTINEL) {
+		return NULL;
+	}
     CatalogEntry* ce = catalog_page_get_entry_star(catalog_page, idx);
     return btree_open(pager, ce, ce->root_page_num);
 }
 
 void table_drop(BTree* btree) {
 	Pager* pager = btree->pager;
-	Page* catalog_page = pager_get_page(pager, 0);
+	Page* catalog_page = global_catalog_page;
 	TableDefinition* td_on_page = &(btree->ce->td);
 	_pager_free_page_recursive(pager, btree->ce->root_page_num);
 
@@ -513,138 +492,49 @@ void table_close(BTree* btree) {
 	btree_close(btree);
 }
 
+// Page* pager_get_page(Pager* pgr, uint32_t page_num) {
+// 	// fprintf(stderr, "get_page %u\n", page_num);
+// 	if (page_num >= pgr->num_pages) {
+// 		fprintf(stderr, "tried to fetch a page that doesn't exist: %d, pager has %d pages", page_num, pgr->num_pages);
+// 		fprintf(stderr, "did you do btree_init to initialize the pager for B+-tree use?");
+// 		exit(EXIT_FAILURE);
+// 	} else {
+// 		if (pgr->pages[page_num] == NULL) { // Cache miss
+// 			pgr->pages[page_num] = (Page*) malloc(PAGE_SIZE);
+// 			ssize_t n = pread_compat(
+// 				pgr->fd,
+// 				pgr->pages[page_num],
+// 				PAGE_SIZE,
+// 				(off_t) page_num * PAGE_SIZE
+// 			);
+// 			if (n == -1) { fatal("[pager] pread_compat failed"); }
+// 		}
+// 	}
+//
+// 	return pgr->pages[page_num];
+// }
 
-
-
-Pager* pager_open(const char* filename) {
-	int fd = open(filename, O_RDWR | O_CREAT, 0644);
-	if (fd == -1) { fatal("[pager] failed to open file"); }
-
-	Pager* pgr = (Pager*) calloc(1, sizeof(Pager));
-	if (pgr == NULL) { fatal("[pager] malloc failed allocating pager"); }
-	pgr->fd = fd;
-
-	char wal_path[strlen(filename) + 5];
-	snprintf(wal_path, sizeof(wal_path), "%s.wal", filename);
-
-	if (wal_recover(filename, wal_path) < 0) {
-		fatal("[wal] WAL is corrupted");
-	}
-	
-	off_t size = lseek(fd, 0, SEEK_END); // Only compute size now since file might have grown from recovery.
-	pgr->num_pages = (uint32_t) size / PAGE_SIZE;
-	
-	if (wal_open(wal_path) == -1) { fatal("[wal] failed to open wal"); }
-
-	return pgr;
-}
-
-Page* pager_get_page(Pager* pgr, uint32_t page_num) {
-	// fprintf(stderr, "get_page %u\n", page_num);
-	if (page_num >= pgr->num_pages) {
-		fprintf(stderr, "tried to fetch a page that doesn't exist: %d, pager has %d pages", page_num, pgr->num_pages);
-		fprintf(stderr, "did you do btree_init to initialize the pager for B+-tree use?");
-		exit(EXIT_FAILURE);
-	} else {
-		if (pgr->pages[page_num] == NULL) { // Cache miss
-			pgr->pages[page_num] = (Page*) malloc(PAGE_SIZE);
-			ssize_t n = pread_compat(
-				pgr->fd,
-				pgr->pages[page_num],
-				PAGE_SIZE,
-				(off_t) page_num * PAGE_SIZE
-			);
-			if (n == -1) { fatal("[pager] pread_compat failed"); }
-		}
-	}
-
-	return pgr->pages[page_num];
-}
-
-// If pager is completely empty, it allocates a catalog page AND a new page.
-void pager_alloc_page(Pager* pgr, uint32_t* new_page_num) {
-	Page* catalog_page = pgr->num_pages == 0 ? NULL : pager_get_page(pgr, 0); // to deal with when catalog_page hasn't even created. chicken-and-egg problem
-	uint32_t head = pgr->num_pages == 0 ? 0 : catalog_page_get_free_list_head(catalog_page); // same here
-
-	if (head != 0) {
-		// Pop from free list
-		Page* freed_page = pager_get_page(pgr, head);
-		uint32_t next;
-		memcpy(&next, freed_page, sizeof(uint32_t));
-
-		// WAL: WRITE STARTS HERE (CATALOG PAGE)
-		catalog_page_set_free_list_head(catalog_page, next);
-		// WAL: WRITE ENDS HERE (CATALOG PAGE)
-		uint64_t catalog_page_lsn = wal_begin_write(
-			0,
-			page_get_lsn(catalog_page),
-			catalog_page
-		);
-		page_set_lsn(catalog_page, catalog_page_lsn);
-		*new_page_num = head;
-	} else {
-		if (catalog_page == NULL) {
-			catalog_page = calloc(1, PAGE_SIZE);
-			if (catalog_page == NULL) {
-				fatal("[pager] malloc failed allocating catalog page");
-			}
-			assert(pgr->pages[0] == NULL); // 0 hardcoded from the ternary above!
-			pgr->pages[0] = catalog_page;
-			pgr->num_pages++;
-		}
-		// Free list empty - extend file
-		if (pgr->num_pages == TABLE_MAX_PAGES) {
-			fprintf(stderr, "failed to allocate new page as pager is full\n");
-			exit(EXIT_FAILURE);
-		}
-
-		uint32_t last_page_num = pgr->num_pages;
-		Page* new_page = calloc(1, PAGE_SIZE);
-		if (new_page == NULL) {
-			fatal("[pager] malloc failed allocating page");
-		}
-
-		assert(pgr->pages[last_page_num] == NULL);
-		pgr->pages[last_page_num] = new_page;
-		pgr->num_pages++;
-
-		// change num_pages on catalog page
-		// WAL: WRITE STARTS HERE (CATALOG PAGE)
-		catalog_page_set_num_pages(catalog_page, pgr->num_pages);
-		// WAL: WRITE ENDS HERE (CATALOG PAGE)
-		uint64_t catalog_page_lsn = wal_begin_write(
-			0,
-			page_get_lsn(catalog_page),
-			catalog_page
-		);
-		page_set_lsn(catalog_page, catalog_page_lsn);
-
-		*new_page_num = last_page_num;
-	}
-}
-
-
-void pager_close(Pager* pgr) {
-	for (uint32_t i = 0; i < pgr->num_pages; ++i) {
-		if (pgr->pages[i] == NULL) {
-			continue;
-		}
-		if (pwrite_compat(
-			pgr->fd,
-			pgr->pages[i],
-			PAGE_SIZE,
-			(off_t) i * PAGE_SIZE
-		) == -1) { fatal("[pager] pwrite_compat failed"); }
-		free(pgr->pages[i]);
-		pgr->pages[i] = NULL;
-	}
-
-	fsync(pgr->fd);
-	close(pgr->fd);
-	free(pgr);
-
-	wal_close(); // ... enough? "close WAL, then delete WAL"?
-}
+// void pager_close(Pager* pgr) {
+// 	for (uint32_t i = 0; i < pgr->num_pages; ++i) {
+// 		if (pgr->pages[i] == NULL) {
+// 			continue;
+// 		}
+// 		if (pwrite_compat(
+// 			pgr->fd,
+// 			pgr->pages[i],
+// 			PAGE_SIZE,
+// 			(off_t) i * PAGE_SIZE
+// 		) == -1) { fatal("[pager] pwrite_compat failed"); }
+// 		free(pgr->pages[i]);
+// 		pgr->pages[i] = NULL;
+// 	}
+//
+// 	fsync(pgr->fd);
+// 	close(pgr->fd);
+// 	free(pgr);
+//
+// 	wal_close(); // ... enough? "close WAL, then delete WAL"?
+// }
 
 void serialize_row(
 	TableDefinition* td,
@@ -706,7 +596,9 @@ void deserialize_row(
 
 void btree_insert(BTree* btr, void* row) {
 	IdType key = *(IdType*) row;
-	Page* current_page = pager_get_page(btr->pager, btr->ce->root_page_num);
+	// Page* current_page = pager_get_page(btr->pager, btr->ce->root_page_num);
+	FrameId current_page_fid = bp_pin(btr->ce->root_page_num);
+	Page* current_page = bp_get_page(current_page_fid);
 	uint32_t current_page_number = btr->ce->root_page_num;
 
 	while (page_get_node_type(current_page) == NODE_INTERNAL) {
@@ -721,7 +613,10 @@ void btree_insert(BTree* btr, void* row) {
 			else { right = mid; }
 		}
 		current_page_number = internal_page_get_ptr(current_page, right);
-		current_page = pager_get_page(btr->pager, current_page_number);
+		// current_page = pager_get_page(btr->pager, current_page_number);
+		bp_unpin(current_page_fid, false);
+		current_page_fid = bp_pin(current_page_number);
+		current_page = bp_get_page(current_page_fid);
 	}
 
 	// Case when cell is full: do leaf split-and-insert
@@ -729,6 +624,7 @@ void btree_insert(BTree* btr, void* row) {
 	uint32_t cell_count = leaf_page_get_cell_count(current_page);
 	if (cell_count == PAGE_MAX_CELL_COUNT) {
 		leaf_split_and_insert(btr, current_page, current_page_number, row);
+		bp_unpin(current_page_fid, true);
 		return;
 	}
 
@@ -765,16 +661,23 @@ void btree_insert(BTree* btr, void* row) {
 		current_page
 	);
 	page_set_lsn(current_page, lsn);
+	bp_unpin(current_page_fid, true);
 }
 
 uint32_t btree_scan(BTree* btr, void* out, uint32_t max_rows) {
-	Page* current_page = pager_get_page(btr->pager, btr->ce->root_page_num);
+	// Page* current_page = pager_get_page(btr->pager, btr->ce->root_page_num);
+	FrameId current_page_fid = bp_pin(btr->ce->root_page_num);
+	Page* current_page = bp_get_page(current_page_fid);
 	
 	while (page_get_node_type(current_page) == NODE_INTERNAL) {
-		current_page = pager_get_page(
-			btr->pager,
-			internal_page_get_ptr(current_page, 0)
-		);
+		// current_page = pager_get_page(
+		// 	btr->pager,
+		// 	internal_page_get_ptr(current_page, 0)
+		// );
+		uint32_t ptr = internal_page_get_ptr(current_page, 0);
+		bp_unpin(current_page_fid, false);
+		current_page_fid = bp_pin(ptr);
+		current_page = bp_get_page(current_page_fid);
 	}
 
 	// uint32_t num_rows_written = leaf_page_get_cell_count(the_only_page);
@@ -786,10 +689,15 @@ uint32_t btree_scan(BTree* btr, void* out, uint32_t max_rows) {
 	while (i < max_rows) {
 		if (page_row_cursor == num_rows_on_page) {
 			if (leaf_page_get_next_page_num(current_page) == PAGER_SENTINEL) { break; }
-			current_page = pager_get_page(
-				btr->pager,
-				leaf_page_get_next_page_num(current_page)
-			);
+			// current_page = pager_get_page(
+			// 	btr->pager,
+			// 	leaf_page_get_next_page_num(current_page)
+			// );
+			uint32_t ptr = leaf_page_get_next_page_num(current_page);
+			bp_unpin(current_page_fid, false);
+			current_page_fid = bp_pin(ptr);
+			current_page = bp_get_page(current_page_fid);
+
 			num_rows_on_page = leaf_page_get_cell_count(current_page);
 			page_row_cursor = 0;
 		}
@@ -801,11 +709,15 @@ uint32_t btree_scan(BTree* btr, void* out, uint32_t max_rows) {
 		++page_row_cursor;
 		++i;
 	}
+	bp_unpin(current_page_fid, false);
 	return i;
 }
 
 bool btree_lookup(BTree *bt, IdType key, void* out) {
-	Page* current_page = pager_get_page(bt->pager, bt->ce->root_page_num);
+	// Page* current_page = pager_get_page(bt->pager, bt->ce->root_page_num);
+	FrameId current_page_fid = bp_pin(bt->ce->root_page_num);
+	Page* current_page = bp_get_page(current_page_fid);
+
 	while (page_get_node_type(current_page) == NODE_INTERNAL) {
 		// Binary search routine - exclusive bounds.
 		uint32_t left = 0;
@@ -817,10 +729,14 @@ bool btree_lookup(BTree *bt, IdType key, void* out) {
 			if (curr < key) { left = mid + 1; }
 			else { right = mid; }
 		}
-		current_page = pager_get_page(
-			bt->pager,
-			internal_page_get_ptr(current_page, right)
-		);
+		// current_page = pager_get_page(
+		// 	bt->pager,
+		// 	internal_page_get_ptr(current_page, right)
+		// );
+		uint32_t ptr = internal_page_get_ptr(current_page, 0);
+		bp_unpin(current_page_fid, false);
+		current_page_fid = bp_pin(ptr);
+		current_page = bp_get_page(current_page_fid);
 	}
 	
 	// We've made it to the leaf page.
@@ -839,6 +755,7 @@ bool btree_lookup(BTree *bt, IdType key, void* out) {
 		else if (curr < key) { left = mid + 1; }
 		else { right = mid; }
 	}
+	bp_unpin(current_page_fid, false);
 	return false;
 }
 
@@ -857,8 +774,14 @@ void internal_split_and_insert(
 	uint32_t right_page_num;
 	pager_alloc_page(pgr, &left_page_num);
 	pager_alloc_page(pgr, &right_page_num);
-	Page* left_page = pager_get_page(pgr, left_page_num);
-	Page* right_page = pager_get_page(pgr, right_page_num);
+
+	// Page* left_page = pager_get_page(pgr, left_page_num);
+	// Page* right_page = pager_get_page(pgr, right_page_num);
+
+	FrameId left_page_fid = bp_pin(left_page_num);
+	Page* left_page = bp_get_page(left_page_fid);
+	FrameId right_page_fid = bp_pin(right_page_num);
+	Page* right_page = bp_get_page(right_page_fid);
 
 	uint32_t internal_key_count = internal_page_get_key_count(page);
 	uint32_t full_internal_key_ptr_count = 1 + (internal_key_count * 2);
@@ -903,7 +826,22 @@ void internal_split_and_insert(
 	internal_page_set_ptr(right_page, attempted_total_key_count / 2, tmp_ptrs[attempted_total_key_count]);
 	
 	// Housekeeping for the parent page
+	
+
+
+	/**
+	 *
+	 * I absolutely give up. This "ptr" below will go stale and this problem went stray for months unnoticed.
+	 * How did tests not catch this? This absolutely horrifies me.
+	 * Maybe I shouldn't let LLMs generate tests ever, like probably never at all. And that I should unit test
+	 * every single unit of code, so pedantic I vomit over it and it will still never be enough.
+	 * But this bug is surfaced by the same model I followed along to build this. I'm so confused.
+	 *
+	 */
 	uint32_t parent_ptr_of_splitted_page = page_get_parent_page_num(page);
+
+
+
 	Page* parent_page; // "unsafe"-ly scoped here, but both branches define these two so it's fine. Needed for housekeeping for the two children internal pages
 
 	if (parent_ptr_of_splitted_page == PAGER_SENTINEL) {
@@ -934,16 +872,17 @@ void internal_split_and_insert(
 				page_get_lsn(page),
 				page
 			);
-		}
-
-		if (!wal_has_started) {
 			page_set_lsn(page, page_lsn);
 		}
 		
 		parent_ptr_of_splitted_page = page_number;
 		parent_page = page;
 	} else {
-		parent_page = pager_get_page(pgr, parent_ptr_of_splitted_page);
+
+		// parent_page = pager_get_page(pgr, parent_ptr_of_splitted_page);
+		FrameId parent_page_fid = bp_pin(parent_ptr_of_splitted_page);
+		Page* parent_page = bp_get_page(parent_page_fid);
+
 		if (internal_page_get_key_count(parent_page) == PAGE_MAX_KEY_COUNT) {
 			internal_split_and_insert(btr, parent_page, parent_ptr_of_splitted_page, key_to_promote, right_page_num, false);
 		} else {
@@ -996,6 +935,7 @@ void internal_split_and_insert(
 			// FREE LIST: SPLITTED PAGE IS GC-ED
 			pager_free_page(pgr, page_number);
 		}
+		bp_unpin(parent_page_fid, true);
 	}
 
 	// Housekeeping for the new pages
@@ -1031,7 +971,11 @@ void internal_split_and_insert(
 	// Upper bound copied from a few lines above. Inclusive upper bound because #ptrs = #keys + 1.
 	for (uint32_t i = 0; i <= attempted_total_key_count / 2; ++i) {
 		uint32_t child_page_num = internal_page_get_ptr(left_page, i);
-		Page* child_page = pager_get_page(pgr, child_page_num);
+
+		// Page* child_page = pager_get_page(pgr, child_page_num);
+		FrameId child_page_fid = bp_pin(child_page_num);
+		Page* child_page = bp_get_page(child_page_fid);
+
 		// WAL: WRITE STARTS HERE (CHILD PAGE)
 		page_set_parent(child_page, left_page_num);
 		// WAL: WRITE ENDS HERE (CHILD PAGE)
@@ -1041,11 +985,16 @@ void internal_split_and_insert(
 			child_page
 		);
 		page_set_lsn(child_page, child_page_lsn);
+		bp_unpin(child_page_fid, true);
 	}
 
 	for (uint32_t i = 0; i <= (attempted_total_key_count - 1) / 2; ++i) {
 		uint32_t child_page_num = internal_page_get_ptr(right_page, i);
-		Page* child_page = pager_get_page(pgr, child_page_num);
+
+		// Page* child_page = pager_get_page(pgr, child_page_num);
+		FrameId child_page_fid = bp_pin(child_page_num);
+		Page* child_page = bp_get_page(child_page_fid);
+
 		// WAL: WRITE STARTS HERE (CHILD PAGE)
 		page_set_parent(child_page, right_page_num);
 		// WAL: WRITE ENDS HERE (CHILD PAGE)
@@ -1055,7 +1004,11 @@ void internal_split_and_insert(
 			child_page
 		);
 		page_set_lsn(child_page, child_page_lsn);
+		bp_unpin(child_page_fid, true);
 	}
+
+	bp_unpin(left_page_fid, true);
+	bp_unpin(right_page_fid, true);
 }
 
 /*
@@ -1088,8 +1041,14 @@ void leaf_split_and_insert(BTree* btr, Page* page, uint32_t page_number, void* r
 	uint32_t right_leaf_page_num;
 	pager_alloc_page(pgr, &left_leaf_page_num);
 	pager_alloc_page(pgr, &right_leaf_page_num);
-	Page* left_leaf_page = pager_get_page(pgr, left_leaf_page_num);
-	Page* right_leaf_page = pager_get_page(pgr, right_leaf_page_num);
+
+	// Page* left_leaf_page = pager_get_page(pgr, left_leaf_page_num);
+	// Page* right_leaf_page = pager_get_page(pgr, right_leaf_page_num);
+
+	FrameId left_leaf_page_fid = bp_pin(left_leaf_page_num);
+	Page* left_leaf_page = bp_get_page(left_leaf_page_fid);
+	FrameId right_leaf_page_fid = bp_pin(right_leaf_page_num);
+	Page* right_leaf_page = bp_get_page(right_leaf_page_fid);
 
 	// Copy into tmp array so all cells of leaf + to-insert row is in sorted order in that array
 	uint32_t attempted_total_cell_count = PAGE_MAX_CELL_COUNT + 1;
@@ -1147,6 +1106,7 @@ void leaf_split_and_insert(BTree* btr, Page* page, uint32_t page_number, void* r
 		// Overwrite current page as an internal node:
 		// set its key count, promoted key, two child pointers
 		
+		// NOTE: `page` is NOT unpinned here. proceed with editing, caller unpins with isDirty? = true
 		// WAL: WRITE STARTS HERE (SPLITTED LEAF PAGE)
 		// Headers:
 		// - change node type (common header)
@@ -1169,7 +1129,10 @@ void leaf_split_and_insert(BTree* btr, Page* page, uint32_t page_number, void* r
 		);
 		page_set_lsn(page, page_lsn);
 	} else {
-		Page* parent_page = pager_get_page(pgr, parent_page_num);
+		// Page* parent_page = pager_get_page(pgr, parent_page_num);
+
+		FrameId parent_page_fid = bp_pin(parent_page_num);
+		Page* parent_page = bp_get_page(parent_page_fid);
 
 		// void* ptr_slot = The ptr slot to the old page on its parent
 		uint32_t parent_page_key_count = internal_page_get_key_count(parent_page);
@@ -1192,7 +1155,11 @@ void leaf_split_and_insert(BTree* btr, Page* page, uint32_t page_number, void* r
 		// fixing pointers: who has next ptr pointing to the original "being-split" page, fix its next-page-ptr.
 		uint32_t previous_page_num = leaf_page_get_previous_page_num(page);
 		if (previous_page_num != PAGER_SENTINEL) { // if there exists a previous page:
-			Page* previous_page = pager_get_page(pgr, previous_page_num);
+			// Page* previous_page = pager_get_page(pgr, previous_page_num);
+
+			FrameId previous_page_fid = bp_pin(previous_page_num);
+			Page* previous_page = bp_get_page(previous_page_fid);
+
 			// WAL: WRITE STARTS HERE (PREVIOUS PAGE OF SPLITTED LEAF PAGE)
 			leaf_page_set_next_page_num(previous_page, left_leaf_page_num);
 			// WAL: WRITE ENDS HERE (PREVIOUS PAGE OF SPLITTED LEAF PAGE)
@@ -1202,12 +1169,17 @@ void leaf_split_and_insert(BTree* btr, Page* page, uint32_t page_number, void* r
 				previous_page
 			);
 			page_set_lsn(previous_page, previous_page_lsn);
+
+			bp_unpin(previous_page_fid, true);
 		}
 
 		// fixing pointers: who has prev ptr pointing to the original "being-split" page, fix its prev-page-ptr.
 		uint32_t next_page_num = leaf_page_get_next_page_num(page);
 		if (next_page_num != PAGER_SENTINEL) { // if there exists a next page:
-			Page* next_page = pager_get_page(pgr, next_page_num);
+			// Page* next_page = pager_get_page(pgr, next_page_num);
+			FrameId next_page_fid = bp_pin(next_page_num);
+			Page* next_page = bp_get_page(next_page_fid);
+
 			// WAL: WRITE STARTS HERE (NEXT PAGE OF SPLITTED LEAF PAGE)
 			leaf_page_set_previous_page_num(next_page, right_leaf_page_num);
 			// WAL: WRITE ENDS HERE (NEXT PAGE OF SPLITTED LEAF PAGE)
@@ -1217,6 +1189,7 @@ void leaf_split_and_insert(BTree* btr, Page* page, uint32_t page_number, void* r
 				next_page
 			);
 			page_set_lsn(next_page, next_page_lsn);
+			bp_unpin(next_page_fid, true);
 		}
 
 		if (parent_page_key_count == PAGE_MAX_KEY_COUNT) {
@@ -1268,6 +1241,8 @@ void leaf_split_and_insert(BTree* btr, Page* page, uint32_t page_number, void* r
 
 		// FREE LIST: SPLITTED LEAF PAGE IS GC-ED
 		pager_free_page(pgr, page_number);
+
+		bp_unpin(parent_page_fid, true);
 	}
 
 	// Leaves:
@@ -1299,6 +1274,9 @@ void leaf_split_and_insert(BTree* btr, Page* page, uint32_t page_number, void* r
 
 	page_set_lsn(left_leaf_page, left_leaf_page_lsn);
 	page_set_lsn(right_leaf_page, right_leaf_page_lsn);
+
+	bp_unpin(left_leaf_page_fid, true);
+	bp_unpin(right_leaf_page_fid, true);
 }
 
 
@@ -1316,24 +1294,47 @@ void internal_page_underflow_check(
 		return;
 	}
 	uint32_t parent_page_num = page_get_parent_page_num(current_page);
-	Page* parent_page = pager_get_page(bt->pager, parent_page_num);
+
+	// Page* parent_page = pager_get_page(bt->pager, parent_page_num);
+	FrameId parent_page_fid = bp_pin(parent_page_num);
+	Page* parent_page = bp_get_page(parent_page_fid);
+
 	uint32_t parent_page_key_count = internal_page_get_key_count(parent_page);
 
 	uint32_t right_page_ptr_idx = current_page_ptr_idx + 1;
 	uint32_t right_page_ptr = current_page_ptr_idx < parent_page_key_count
 		? internal_page_get_ptr(parent_page, right_page_ptr_idx)
 		: 0;
-	Page* right_page = current_page_ptr_idx < parent_page_key_count // (parent_page_key_count + 1) - 1
-		? pager_get_page(bt->pager, right_page_ptr)
-		: (Page*) 0; // if condition fails, this won't be accessed
+	// Page* right_page = current_page_ptr_idx < parent_page_key_count // (parent_page_key_count + 1) - 1
+	// 	? pager_get_page(bt->pager, right_page_ptr)
+	// 	: (Page*) 0; // if condition fails, this won't be accessed
+	
+	bool right_page_pinned = false;
+	FrameId right_page_fid;
+	Page* right_page = NULL;
+	if (current_page_ptr_idx < parent_page_key_count) {
+		right_page_fid = bp_pin(right_page_ptr);
+		right_page = bp_get_page(right_page_fid);
+		right_page_pinned = true;
+	}
 
 	uint32_t left_page_ptr_idx = current_page_ptr_idx - 1;
 	uint32_t left_page_ptr = current_page_ptr_idx > 0
 		? internal_page_get_ptr(parent_page, left_page_ptr_idx)
 		: 0;
-	Page* left_page = current_page_ptr_idx > 0
-		? pager_get_page(bt->pager, left_page_ptr)
-		: (Page*) 0; // if condition fails, this won't be accessed
+	// Page* left_page = current_page_ptr_idx > 0
+	// 	? pager_get_page(bt->pager, left_page_ptr)
+	// 	: (Page*) 0; // if condition fails, this won't be accessed
+
+	bool left_page_pinned = false;
+	FrameId left_page_fid;
+	Page* left_page = NULL;
+
+	if (current_page_ptr_idx > 0) {
+		left_page_fid = bp_pin(left_page_ptr);
+		left_page = bp_get_page(left_page_fid);
+		left_page_pinned = true;
+	}
 	
 	// WAL: WRITE STARTS HERE (CURRENT PAGE) SCOPED OUTSIDE THE 4 BIG CASES!
 	if (current_page_ptr_idx < parent_page_key_count && internal_page_get_key_count(right_page) > (PAGE_MAX_KEY_COUNT + 1) / 2) {
@@ -1344,7 +1345,9 @@ void internal_page_underflow_check(
 		uint32_t current_page_key_count = internal_page_get_key_count(current_page);
 
 		// WAL: WRITE STARTS HERE (PARENT PAGE, RIGHT PAGE, BORROWED PAGE)
-		Page* borrowed_page = pager_get_page(bt->pager, right_page_first_ptr);
+		// Page* borrowed_page = pager_get_page(bt->pager, right_page_first_ptr);
+		FrameId borrowed_page_fid = bp_pin(right_page_first_ptr);
+		Page* borrowed_page = bp_get_page(borrowed_page_fid);
 	
 		internal_page_set_key_count(current_page, current_page_key_count + 1);
 		internal_page_set_key(current_page, current_page_key_count, sep_key);
@@ -1380,6 +1383,14 @@ void internal_page_underflow_check(
 		page_set_lsn(parent_page, parent_page_lsn);
 		page_set_lsn(right_page, right_page_lsn);
 		page_set_lsn(borrowed_page, borrowed_page_lsn);
+
+		bp_unpin(borrowed_page_fid, true);
+		bp_unpin(right_page_fid, true);
+		if (left_page_pinned) {
+			bp_unpin(left_page_fid, false);
+		}
+		bp_unpin(parent_page_fid, true);
+
 	} else if (current_page_ptr_idx > 0 && internal_page_get_key_count(left_page) > (PAGE_MAX_KEY_COUNT + 1) / 2) {
 		// Borrow from left case
 		IdType sep_key = internal_page_get_key(parent_page, current_page_ptr_idx - 1);
@@ -1392,7 +1403,10 @@ void internal_page_underflow_check(
 		IdType left_page_last_key = internal_page_get_key(left_page, left_page_key_count - 1);
 
 		// WAL: WRITE STARTS HERE (LEFT PAGE, PARENT PAGE, BORROWED PAGE)
-		Page* borrowed_page = pager_get_page(bt->pager, left_page_last_ptr);
+		// Page* borrowed_page = pager_get_page(bt->pager, left_page_last_ptr);
+		FrameId borrowed_page_fid = bp_pin(left_page_last_ptr);
+		Page* borrowed_page = bp_get_page(borrowed_page_fid);
+
 		memmove(
 			current_page_second_ptr_star,
 			current_page_first_ptr_star,
@@ -1425,6 +1439,14 @@ void internal_page_underflow_check(
 		page_set_lsn(left_page, left_page_lsn);
 		page_set_lsn(parent_page, parent_page_lsn);
 		page_set_lsn(borrowed_page, borrowed_page_lsn);
+
+		bp_unpin(borrowed_page_fid, true);
+		if (right_page_pinned) {
+			bp_unpin(right_page_fid, true);
+		}
+		bp_unpin(left_page_fid, false);
+		bp_unpin(parent_page_fid, true);
+
 	} else {
 		// WAL: WRITE STARTS HERE (PARENT PAGE) SCOPED HERE FOR CLOSING RECURSION CASE
 		if (current_page_ptr_idx < parent_page_key_count) {
@@ -1437,7 +1459,10 @@ void internal_page_underflow_check(
 			void* right_page_contents = internal_page_get_ptr_star(right_page, 0);
 			for (uint32_t j = 0; j <= right_page_key_count; j++) {
 				uint32_t child_page_num = internal_page_get_ptr(right_page, j);
-				Page* child_page = pager_get_page(bt->pager, child_page_num);
+
+				// Page* child_page = pager_get_page(bt->pager, child_page_num);
+				FrameId child_page_fid = bp_pin(child_page_num);
+				Page* child_page = bp_get_page(child_page_fid);
 
 				// WAL: WRITE STARTS HERE (RIGHT PAGE CHILDREN)
 				page_set_parent(child_page, current_page_ptr);
@@ -1448,6 +1473,8 @@ void internal_page_underflow_check(
 					child_page
 				);
 				page_set_lsn(child_page, child_page_lsn);
+
+				bp_unpin(child_page_fid, true);
 			}
 			internal_page_set_key(current_page, current_page_key_count, sep_key);
 			void* current_page_after_sep_key_star = internal_page_get_ptr_star(current_page, current_page_key_count + 1);
@@ -1471,6 +1498,12 @@ void internal_page_underflow_check(
 
 			// FREE LIST: RIGHT PAGE IS GC-ED
 			pager_free_page(bt->pager, right_page_ptr);
+
+			if (left_page_pinned) {
+				bp_unpin(left_page_fid, false);
+			}
+			bp_unpin(right_page_fid, false);
+
 		} else if (current_page_ptr_idx > 0) {
 			// Merge from left case
 			IdType sep_key = internal_page_get_key(parent_page, current_page_ptr_idx - 1);
@@ -1487,7 +1520,10 @@ void internal_page_underflow_check(
 			);
 			for (uint32_t j = 0; j <= left_page_key_count; j++) {
 				uint32_t child_page_num = internal_page_get_ptr(left_page, j);
-				Page* child_page = pager_get_page(bt->pager, child_page_num);
+
+				// Page* child_page = pager_get_page(bt->pager, child_page_num);
+				FrameId child_page_fid = bp_pin(child_page_num);
+				Page* child_page = bp_get_page(child_page_fid);
 
 				// WAL: WRITE STARTS HERE (LEFT PAGE CHILDREN)
 				page_set_parent(child_page, current_page_ptr);
@@ -1498,6 +1534,8 @@ void internal_page_underflow_check(
 					child_page
 				);
 				page_set_lsn(child_page, child_page_lsn);
+
+				bp_unpin(child_page_fid, true);
 			}
 			void* left_page_first_ptr_star = internal_page_get_ptr_star(left_page, 0);
 			memcpy(
@@ -1518,6 +1556,11 @@ void internal_page_underflow_check(
 			internal_page_set_key_count(parent_page, parent_page_key_count - 1);
 			// FREE LIST: LEFT PAGE IS GC-ED
 			pager_free_page(bt->pager, left_page_ptr);
+
+			bp_unpin(left_page_fid, false);
+			if (right_page_pinned) {
+				bp_unpin(right_page_fid, false);
+			}
 		} else {
 			assert(false); // shouldn't happen
 		}
@@ -1530,7 +1573,10 @@ void internal_page_underflow_check(
 				page_set_parent(current_page, PAGER_SENTINEL); // WARN: WAL: sneaky page edit here too
 			}
 		} else {
-			Page* grandparent_page = pager_get_page(bt->pager, grandparent_ptr);
+			// Page* grandparent_page = pager_get_page(bt->pager, grandparent_ptr);
+			FrameId grandparent_page_fid = bp_pin(grandparent_ptr);
+			Page* grandparent_page = bp_get_page(grandparent_page_fid);
+
 			IdType target = internal_page_get_key(parent_page, internal_page_get_key_count(parent_page) - 1);
 			uint32_t n = internal_page_get_key_count(grandparent_page);
 			uint32_t l = 0, r = n;
@@ -1540,10 +1586,13 @@ void internal_page_underflow_check(
 				if (bs_key < target) { l = m + 1; }
 				else { r = m; }
 			}
+			uint32_t parent_page_ptr = internal_page_get_ptr(grandparent_page, l);
+			bp_unpin(grandparent_page_fid, false);
+
 			internal_page_underflow_check(
 				bt,
 				parent_page,
-				internal_page_get_ptr(grandparent_page, l),
+				parent_page_ptr,
 				l,
 				true
 			);
@@ -1572,11 +1621,16 @@ void internal_page_underflow_check(
 
 bool btree_delete(BTree* bt, IdType key) {
 	// Copied and modified from btree_lookup
-	Page* current_page = pager_get_page(bt->pager, bt->ce->root_page_num);
+	// Page* current_page = pager_get_page(bt->pager, bt->ce->root_page_num);
+	FrameId current_page_fid = bp_pin(bt->ce->root_page_num);
+	Page* current_page = bp_get_page(current_page_fid);
 	uint32_t current_page_number = bt->ce->root_page_num;
 	uint32_t current_page_ptr_idx;
-	Page* parent_page;
-	uint32_t captured_parent_page_number;
+
+	FrameId parent_page_fid = INVALID_FRAME;
+	Page* parent_page = NULL;
+	uint32_t captured_parent_page_number = PAGER_SENTINEL;
+
 	while (page_get_node_type(current_page) == NODE_INTERNAL) {
 		// Binary search routine - exclusive bounds.
 		uint32_t left = 0;
@@ -1588,15 +1642,23 @@ bool btree_delete(BTree* bt, IdType key) {
 			if (curr < key) { left = mid + 1; }
 			else { right = mid; }
 		}
+
+		if (parent_page_fid != INVALID_FRAME) {
+			bp_unpin(parent_page_fid, false);
+		}
+
+		parent_page_fid = current_page_fid;
 		parent_page = current_page;
+		captured_parent_page_number = current_page_number;
+
 		current_page_number = internal_page_get_ptr(current_page, right);
 		current_page_ptr_idx = right;
-		current_page = pager_get_page(
-			bt->pager,
-			current_page_number
-		);
+
+		// current_page = pager_get_page(bt->pager, current_page_number);
+		current_page_fid = bp_pin(current_page_number);
+		current_page = bp_get_page(current_page_fid);
 	}
-	captured_parent_page_number = page_get_parent_page_num(current_page);
+	// captured_parent_page_number = page_get_parent_page_num(current_page);
 	
 	// We've made it to the leaf page.
 	// Binary search routine - exclusive bounds.
@@ -1622,7 +1684,13 @@ bool btree_delete(BTree* bt, IdType key) {
 		else if (curr < key) { left = mid + 1; }
 		else { right = mid; }
 	}
-	if (!ok) { return false; }
+	if (!ok) {
+		bp_unpin(current_page_fid, false);
+		if (parent_page_fid != INVALID_FRAME) {
+			bp_unpin(parent_page_fid, false);
+		}
+		return false;
+	}
 	// cell_ptr now points to the cell to delete.
 	
 	// WAL: WRITE STARTS HERE (CURRENT PAGE)
@@ -1642,6 +1710,7 @@ bool btree_delete(BTree* bt, IdType key) {
 			current_page
 		);
 		page_set_lsn(current_page, current_page_lsn);
+		bp_unpin(current_page_fid, true);
 		return true; // tree just has one leaf
 	}
 
@@ -1661,14 +1730,40 @@ bool btree_delete(BTree* bt, IdType key) {
 	uint32_t minimum_leaf_page_cell_count = (PAGE_MAX_CELL_COUNT + 1) / 2; // ceil(PMCC / 2)
 	if (page_cell_count - 1 < minimum_leaf_page_cell_count) {
 		// if I can borrow from right:
-		if (current_page_ptr_idx < internal_page_get_key_count(parent_page)
-			&& leaf_page_get_cell_count(pager_get_page(bt->pager, internal_page_get_ptr(parent_page, current_page_ptr_idx + 1)))
-				> minimum_leaf_page_cell_count
-		) {
+		
+		// Previously `pager_get_page` is EMBEDDED in the AND predicate:
+		// if ([pred below] && lpgcc( pager_get_page(...) )) <== short circuiting will mess up pinning logic
+		bool has_right_sib = current_page_ptr_idx < internal_page_get_key_count(parent_page);
+		uint32_t right_sib_cell_count = 0;
+		if (has_right_sib) {
+			// Page* tmp_page = pager_get_page(bt->pager, internal_page_get_ptr(parent_page, current_page_ptr_idx + 1));
+			FrameId tmp_page_fid = bp_pin(internal_page_get_ptr(parent_page, current_page_ptr_idx + 1));
+			Page* tmp_page = bp_get_page(tmp_page_fid);
+
+			right_sib_cell_count = leaf_page_get_cell_count(tmp_page);
+			bp_unpin(tmp_page_fid, false); // just a read
+		}
+
+		bool has_left_sib = current_page_ptr_idx > 0;
+		uint32_t left_sib_cell_count = 0;
+		if (has_left_sib) {
+			// Page* tmp_page = pager_get_page(bt->pager, internal_page_get_ptr(parent_page, current_page_ptr_idx - 1));
+			FrameId tmp_page_fid = bp_pin(internal_page_get_ptr(parent_page, current_page_ptr_idx - 1));
+			Page* tmp_page = bp_get_page(tmp_page_fid);
+
+			left_sib_cell_count = leaf_page_get_cell_count(tmp_page);
+			bp_unpin(tmp_page_fid, false); // just a read
+		}
+
+		if (has_right_sib && right_sib_cell_count > minimum_leaf_page_cell_count) {
 			// (borrow from right)
 			// right_page = current_page's next page
 			uint32_t right_page_num = internal_page_get_ptr(parent_page, current_page_ptr_idx + 1);
-			Page* right_page = pager_get_page(bt->pager, right_page_num);
+
+			// Page* right_page = pager_get_page(bt->pager, right_page_num);
+			FrameId right_page_fid = bp_pin(right_page_num);
+			Page* right_page = bp_get_page(right_page_fid);
+
 			// borrowed_row = right_page's first row
 			void* borrowed_row = (void*) leaf_page_get_cell(
 				right_page,
@@ -1713,15 +1808,18 @@ bool btree_delete(BTree* bt, IdType key) {
 				borrowed_row_key
 			);
 
+			bp_unpin(right_page_fid, true);
+			// Fallthrough: current_page_fid and parent_page_fid still holding.
+
 		// else if I can borrow from left:
-		} else if (current_page_ptr_idx > 0
-			&& leaf_page_get_cell_count(pager_get_page(bt->pager, internal_page_get_ptr(parent_page, current_page_ptr_idx - 1)))
-				> minimum_leaf_page_cell_count
-		) {
+		} else if (has_left_sib && left_sib_cell_count > minimum_leaf_page_cell_count) {
 			// (borrow from left)
 			// left_page = current_page's previous page
 			uint32_t left_page_num = internal_page_get_ptr(parent_page, current_page_ptr_idx - 1);
-			Page* left_page = pager_get_page(bt->pager, left_page_num);
+
+			// Page* left_page = pager_get_page(bt->pager, left_page_num);
+			FrameId left_page_fid = bp_pin(left_page_num);
+			Page* left_page = bp_get_page(left_page_fid);
 
 			// Stage 9: Assert left has enough for borrowing. Fixed at stage 10
 			assert(leaf_page_get_cell_count(left_page) > (PAGE_MAX_CELL_COUNT + 1) / 2);
@@ -1770,12 +1868,20 @@ bool btree_delete(BTree* bt, IdType key) {
 			// the i-th ptr on the parent page points to current_page (so i-1 -th ptr points to left_page)
 			// parent_page.key[i-1] = second_last_row.key
 			internal_page_set_key(parent_page, current_page_ptr_idx - 1, *(IdType*) second_last_row);
+
+			bp_unpin(left_page_fid, true);
+			// Fallthrough: current_page_fid and parent_page_fid still holding.
+
 		// all branches below: both neighbours have exactly min cells, or doesn't exist
 		// else if I can merge with right:
-		} else if (current_page_ptr_idx < internal_page_get_key_count(parent_page)) {
+		} else if (has_right_sib) {
 			// (merge with right)
 			uint32_t right_page_page_number = internal_page_get_ptr(parent_page, current_page_ptr_idx + 1);
-			Page* right_page = pager_get_page(bt->pager, right_page_page_number);
+
+			// Page* right_page = pager_get_page(bt->pager, right_page_page_number);
+			FrameId right_page_fid = bp_pin(right_page_page_number);
+			Page* right_page = bp_get_page(right_page_fid);
+
 			// (uint32_t current_page_cell_count = right_page.get_cell_count()). This is equal to page_cell_count - 1
 			// void* insertion_point = current_page.get_cell(cp_last_cell's idx + 1) -> idx at current_page_cell_count.
 			void* insertion_point = leaf_page_get_cell(current_page, page_cell_count - 1);
@@ -1797,7 +1903,11 @@ bool btree_delete(BTree* bt, IdType key) {
 			);
 			if (next_page_of_right_page_number != PAGER_SENTINEL) {
 				// next_page_of_right_page.prev_page_num = current_page_num
-				Page* next_page_of_right_page = pager_get_page(bt->pager, next_page_of_right_page_number);
+
+				// Page* next_page_of_right_page = pager_get_page(bt->pager, next_page_of_right_page_number);
+				FrameId next_page_of_right_page_fid = bp_pin(next_page_of_right_page_number);
+				Page* next_page_of_right_page = bp_get_page(next_page_of_right_page_fid);
+
 				// WAL: WRITE STARTS HERE (NEXT PAGE OF RIGHT PAGE)
 				leaf_page_set_previous_page_num(
 					next_page_of_right_page,
@@ -1810,6 +1920,7 @@ bool btree_delete(BTree* bt, IdType key) {
 					next_page_of_right_page
 				);
 				page_set_lsn(next_page_of_right_page, next_page_of_right_page_lsn);
+				bp_unpin(next_page_of_right_page_fid, true);
 			}
 
 			// (deal with parent now)
@@ -1855,6 +1966,10 @@ bool btree_delete(BTree* bt, IdType key) {
 				page_set_lsn(current_page, current_page_lsn);
 				page_set_lsn(parent_page, parent_page_lsn);
 
+				bp_unpin(current_page_fid, true);
+				bp_unpin(right_page_fid, false);
+				bp_unpin(parent_page_fid, true);
+
 				// FREE LIST: 0-KEY PARENT PAGE IS GC-ED
 				pager_free_page(bt->pager, captured_parent_page_number);
 				// FREE LIST: RIGHT PAGE IS GC-ED
@@ -1862,13 +1977,22 @@ bool btree_delete(BTree* bt, IdType key) {
 				return true;
 			}
 
+			bp_unpin(right_page_fid, false);
+
 			// FREE LIST: RIGHT PAGE IS GC-ED
 			pager_free_page(bt->pager, right_page_page_number);
+
+			// Fallthrough: current_page_fid and parent_page_fid still holding.
+
 		// else if I can merge with left:
-		} else if (current_page_ptr_idx > 0) {
+		} else if (has_left_sib) {
 			// (merge with left)
 			uint32_t left_page_page_number = internal_page_get_ptr(parent_page, current_page_ptr_idx - 1);
-			Page* left_page = pager_get_page(bt->pager, left_page_page_number);
+
+			// Page* left_page = pager_get_page(bt->pager, left_page_page_number);
+			FrameId left_page_fid = bp_pin(left_page_page_number);
+			Page* left_page = bp_get_page(left_page_fid);
+
 			// (uint32_t left_page_cell_count = left_page.get_cell_count())
 			uint32_t left_page_cell_count = leaf_page_get_cell_count(left_page);
 			// (uint32_t current_page_cell_count = current_page.get_cell_count()). This is equal to page_cell_count - 1
@@ -1892,7 +2016,11 @@ bool btree_delete(BTree* bt, IdType key) {
 			uint32_t page_before_left_page_num = leaf_page_get_previous_page_num(left_page);
 			if (page_before_left_page_num != PAGER_SENTINEL) {
 				// page_before_left_page.next_page_num = current_page_num
-				Page* page_before_left_page = pager_get_page(bt->pager, page_before_left_page_num);
+
+				// Page* page_before_left_page = pager_get_page(bt->pager, page_before_left_page_num);
+				FrameId page_before_left_page_fid = bp_pin(page_before_left_page_num);
+				Page* page_before_left_page = bp_get_page(page_before_left_page_fid);
+
 				// WAL: WRITE STARTS HERE (PAGE BEFORE LEFT PAGE)
 				leaf_page_set_next_page_num(
 					page_before_left_page,
@@ -1905,6 +2033,8 @@ bool btree_delete(BTree* bt, IdType key) {
 					page_before_left_page
 				);
 				page_set_lsn(page_before_left_page, page_before_left_page_lsn);
+
+				bp_unpin(page_before_left_page_fid, true);
 			}
 
 			// current_page.prev_page_num = page_before_left_page_num
@@ -1948,12 +2078,18 @@ bool btree_delete(BTree* bt, IdType key) {
 				page_set_lsn(current_page, current_page_lsn);
 				page_set_lsn(parent_page, parent_page_lsn);
 
+				bp_unpin(current_page_fid, true);
+				bp_unpin(left_page_fid, false);
+				bp_unpin(parent_page_fid, true);
+
 				// FREE LIST: 0-KEY PARENT PAGE IS GC-ED
 				pager_free_page(bt->pager, captured_parent_page_number);
 				// FREE LIST: LEFT PAGE IS GC-ED
 				pager_free_page(bt->pager, left_page_page_number);
 				return true;
 			}
+			bp_unpin(left_page_fid, false);
+
 			// FREE LIST: LEFT PAGE IS GC-ED
 			pager_free_page(bt->pager, left_page_page_number);
 		} else {
@@ -1982,6 +2118,10 @@ bool btree_delete(BTree* bt, IdType key) {
 			page_get_lsn(parent_page),
 			parent_page
 		);
+
+		bp_unpin(current_page_fid, true);
+		bp_unpin(parent_page_fid, true);
+
 		page_set_lsn(current_page, current_page_lsn);
 		page_set_lsn(parent_page, parent_page_lsn);
 		return true;
@@ -1995,7 +2135,12 @@ bool btree_delete(BTree* bt, IdType key) {
 	);
 	page_set_lsn(current_page, current_page_lsn);
 
-	Page* grandparent_page = pager_get_page(bt->pager, grandparent_ptr);
+	bp_unpin(current_page_fid, true);
+
+	// Page* grandparent_page = pager_get_page(bt->pager, grandparent_ptr);
+	FrameId grandparent_page_fid = bp_pin(grandparent_ptr);
+	Page* grandparent_page = bp_get_page(grandparent_page_fid);
+
 	IdType target = internal_page_get_key(parent_page, internal_page_get_key_count(parent_page) - 1);
 	uint32_t n = internal_page_get_key_count(grandparent_page);
 	uint32_t l = 0, r = n;
@@ -2005,19 +2150,11 @@ bool btree_delete(BTree* bt, IdType key) {
 		if (bs_key < target) { l = m + 1; }
 		else { r = m; }
 	}
-	internal_page_underflow_check(
-		bt,
-		parent_page,
-		internal_page_get_ptr(grandparent_page, l),
-		l,
-		true
-	);
-	// internal_page_underflow_check(
-	// 	bt,
-	// 	parent_page,
-	// 	page_get_parent_page_num(current_page),
-	// 	current_page_ptr_idx
-	// );
+
+	uint32_t sibling_page_ptr = internal_page_get_ptr(grandparent_page, l);
+	bp_unpin(grandparent_page_fid, false);
+
+	internal_page_underflow_check(bt, parent_page, sibling_page_ptr, l, true);
 
 	// WAL: WRITE ENDS HERE (PARENT PAGE)
 	uint64_t parent_page_lsn = wal_begin_write(
@@ -2026,6 +2163,8 @@ bool btree_delete(BTree* bt, IdType key) {
 		parent_page
 	);
 	page_set_lsn(parent_page, parent_page_lsn);
+
+	bp_unpin(parent_page_fid, true);
 	return true;
 }
 
@@ -2160,15 +2299,28 @@ uint32_t _testuse_btree_scan_count(BTree *bt) {
     uint32_t page_num = btree_get_root_page_num(bt);
     // walk to leftmost leaf
     while (true) {
-        Page *page = pager_get_page(bt->pager, page_num);
-        if (page_get_node_type(page) == NODE_LEAF) break;
+        // Page *page = pager_get_page(bt->pager, page_num);
+		FrameId page_fid = bp_pin(page_num);
+		Page* page = bp_get_page(page_fid);
+
+        if (page_get_node_type(page) == NODE_LEAF) {
+			bp_unpin(page_fid, false);
+			break;
+		}
         page_num = internal_page_get_ptr(page, 0);
+		bp_unpin(page_fid, false);
     }
     while (true) {
-        Page *page = pager_get_page(bt->pager, page_num);
+        // Page *page = pager_get_page(bt->pager, page_num);
+		FrameId page_fid = bp_pin(page_num);
+		Page* page = bp_get_page(page_fid);
+
         count += leaf_page_get_cell_count(page);
         uint32_t next = leaf_page_get_next_page_num(page);
-        if (next == PAGER_SENTINEL) break;
+		bp_unpin(page_fid, false);
+        if (next == PAGER_SENTINEL) {
+			break;
+		}
         page_num = next;
     }
     return count;

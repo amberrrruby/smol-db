@@ -10,7 +10,7 @@ typedef struct Frame {
 } Frame;
 
 typedef uint32_t FrameId;
-#define POOL_SIZE 4
+#define POOL_SIZE 64 // had to bump it because btree methods are not well-written for saving pins...
 
 void bp_init(Pager* p);
 FrameId bp_pin(uint32_t page_no);

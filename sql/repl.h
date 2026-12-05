@@ -4,6 +4,7 @@
 #include <stdio.h>
 #include <string.h>
 #include "../btree.h"
+#include "../buffer_pool.h"
 #include "executor.h"
 
 #endif

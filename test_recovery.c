@@ -40,6 +40,7 @@ static void run_trial(int kill_after, int total_rows) {
 		// child: open and insert rows until killed
 		Pager* pgr = pager_open(DB_PATH);
 		btree_init(pgr);
+		catalog_init();
 		BTree* btr = table_create(pgr, MAIN_TABLE_DEFINITION);
 
 		for (int i = 0; i < total_rows; i++) {

@@ -26,6 +26,7 @@ static BTree* fresh_tree(void) {
     remove(TEST_WAL_PATH);
     Pager* pgr = pager_open(TEST_DB_PATH);
 	btree_init(pgr);
+	catalog_init();
     return table_create(pgr, MAIN_TABLE_DEFINITION);
 }
 

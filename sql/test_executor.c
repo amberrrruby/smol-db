@@ -26,6 +26,7 @@ static Pager* setup() {
 	remove(TEST_DB_WAL_PATH);
 	Pager* pager = pager_open(TEST_DB_PATH);
 	btree_init(pager);
+	catalog_init();
 	return pager;
 }
 

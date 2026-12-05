@@ -29,6 +29,7 @@ static Pager* setup(uint32_t num_pages) {
 
 static void teardown(Pager* p) {
 	bp_flush_all(); // closes pager internally
+	pager_close(p);
 	remove(TEST_DB);
 }
 
