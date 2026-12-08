@@ -1,2 +1,4 @@
 *.exe
 err.txt
+!sql/repl.exe
+b-plus-tree-in-c/
